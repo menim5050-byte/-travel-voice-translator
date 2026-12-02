@@ -71,6 +71,12 @@ const lettersOf = s => String(s || '').match(/\p{L}/gu) || [];
 const shareIn = (chars, script) => (chars.length ? chars.filter(c => SCRIPT_RE[script].test(c)).length / chars.length : null);
 const flat = s => String(s || '').trim().toLowerCase().replace(/[\s.!?؟,،。！？"'“”«»]+/g, ' ').trim();
 const wordCount = s => (flat(s) ? flat(s).split(' ').length : 0);
+// שם, מותג או כתובת: רוב המילים (של 2 תווים ומעלה) מתחילות באות גדולה או בספרה (Hilton Garden Inn, Strada Lipscani 12, iPhone 15)
+function nameLike(s) {
+  const w = String(s || '').trim().split(/[\s,]+/).filter(x => x.length >= 2);
+  if (!w.length) return false;
+  return w.filter(x => /^[\p{Lu}\d]/u.test(x) || /^\p{Ll}\p{Lu}/u.test(x)).length / w.length >= 0.6;
+}
 
 /**
  * true כשהתרגום כנראה לא בשפת היעד: הטקסט חזר כמו שהוא, או שהוא בכתב של שפה אחרת.
@@ -86,18 +92,23 @@ export function looksUntranslated(src, out, from, to) {
   const fScript = Object.prototype.hasOwnProperty.call(LANGUAGES, from) ? scriptOf(from) : null;
   const echo = flat(src) === flat(out);
   // אותו כתב (למשל אנגלית ורומנית): אפשר לזהות רק משפט שחזר כמו שהוא. שם של מילה או שתיים חוזר בצדק.
-  if (fScript === tScript) return echo && wordCount(src) >= 3;
-  if (echo && fScript === 'latin') return wordCount(src) >= 3; // שם לטיני קצר חוזר בצדק, משפט שלם לא
+  if (fScript === tScript) return echo && wordCount(src) >= 3 && !nameLike(src);
+  if (echo && fScript === 'latin') return wordCount(src) >= 3 && !nameLike(src); // שם או כתובת חוזרים בצדק, משפט שלם לא
   // כשאף אחת מהשפות לא לטינית, אותיות לטיניות בתרגום הן שמות ומותגים, ולא נספרות.
-  // כשאחת מהן לטינית, לא סופרים מילים לטיניות שהועתקו מהמקור (Hotel Gracery, Wi-Fi).
+  // כשאחת מהן לטינית, לא סופרים רצפים לטיניים שהועתקו מהמקור (Hotel Gracery, Wi-Fi), גם כשהם צמודים
+  // לתחילית בעברית ("ל-Rustaveli", "בVisa") או בשפה בלי רווחים ("Starbucks在哪里").
   const latinNeutral = tScript !== 'latin' && fScript !== 'latin';
-  const srcWords = new Set(flat(src).split(' '));
-  const pool = latinNeutral ? outL.filter(c => !SCRIPT_RE.latin.test(c))
-    : flat(out).split(' ').filter(w => !(srcWords.has(w) && SCRIPT_RE.latin.test(w))).flatMap(lettersOf);
+  const copied = new Set((String(src || '').match(/\p{Script=Latin}+/gu) || []).map(w => w.toLowerCase()));
+  const outRest = String(out || '').replace(/\p{Script=Latin}+/gu, w => (copied.has(w.toLowerCase()) ? ' ' : w));
+  const pool = latinNeutral ? outL.filter(c => !SCRIPT_RE.latin.test(c)) : lettersOf(outRest);
   if (pool.length >= 2) return shareIn(pool, tScript) < 0.5;
   if (!latinNeutral) return false;
   // התרגום כמעט כולו לטיני: תקין אם גם המקור לטיני (שם), חשוד אם המקור בכתב שלו (למשל תשובה באנגלית במקום גאורגית)
-  const srcLatin = shareIn(lettersOf(src), 'latin');
-  if (srcLatin !== null && srcLatin < 0.3) return true;
-  return fScript === null && echo && wordCount(src) >= 3; // טקסט ששותף וחזר כמו שהוא
+  // (שם או מותג קצר שנכתב בעברית, כמו "וואטסאפ" ← WhatsApp, תקין)
+  // משווים בלי השמות הלטיניים שמופיעים בשני הצדדים ("הזמנתי Bolt" ← "I ordered Bolt": נשאר "I ordered", משפט באנגלית)
+  const outLatin = new Set((String(out || '').match(/\p{Script=Latin}+/gu) || []).map(w => w.toLowerCase()));
+  const srcRest = String(src || '').replace(/\p{Script=Latin}+/gu, w => (outLatin.has(w.toLowerCase()) ? ' ' : w));
+  const srcLatin = shareIn(lettersOf(srcRest), 'latin');
+  if (srcLatin !== null && srcLatin < 0.3) return wordCount(outRest) >= 2 && !nameLike(outRest);
+  return fScript === null && echo && wordCount(src) >= 3 && !nameLike(src); // טקסט ששותף וחזר כמו שהוא
 }

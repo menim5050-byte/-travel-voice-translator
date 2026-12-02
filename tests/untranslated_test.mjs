@@ -23,6 +23,23 @@ const cases = [
   ['איפה התחנה', '车站在哪里', 'he', 'zh', false, 'real Chinese'],
   ['Unde este gara', 'Unde este gara', 'ro', 'he', true, 'Romanian unchanged for Hebrew'],
   ['Hotel Gracery', 'Hotel Gracery ホテル', 'en', 'ja', false, 'copied name + Japanese'],
+  ['Take the metro to Rustaveli', 'סע במטרו ל-Rustaveli', 'en', 'he', false, 'name glued to a Hebrew prefix'],
+  ['Go to Rustaveli Avenue', 'לך ל-Rustaveli Avenue', 'en', 'he', false, 'two-word name after a prefix'],
+  ['Use Bolt, not Yandex', 'תשתמש ב-Bolt, לא ב-Yandex', 'en', 'he', false, 'two brand names'],
+  ['You can pay with Visa or Mastercard', 'אפשר לשלם בVisa או בMastercard', 'en', 'he', false, 'brands with no hyphen'],
+  ['Check in on Booking.com or Airbnb', 'עשה צ׳ק-אין ב-Booking.com או ב-Airbnb', 'en', 'he', false, 'site names'],
+  ['Where is Starbucks?', 'Starbucks在哪里？', 'en', 'zh', false, 'name inside Chinese without spaces'],
+  ['Where is Starbucks?', 'スターバックスはどこですか', 'en', 'ja', false, 'Japanese'],
+  ['Where is the station?', 'Where is the station?', 'en', 'he', true, 'English unchanged for Hebrew'],
+  ['Hilton Garden Inn Tbilisi', 'Hilton Garden Inn Tbilisi', 'en', 'ka', false, 'hotel name kept as is'],
+  ['Strada Mihai Eminescu 5', 'Strada Mihai Eminescu 5', 'ro', 'he', false, 'street address kept as is'],
+  ['Calea Victoriei 12, București', 'Calea Victoriei 12, București', 'ro', 'he', false, 'address with city'],
+  ['iPhone 15 Pro Max', 'iPhone 15 Pro Max', 'en', 'ka', false, 'product name'],
+  ['וואטסאפ', 'WhatsApp', 'he', 'ka', false, 'Hebrew-written brand to its Latin name'],
+  ['גוגל מפות', 'Google Maps', 'he', 'th', false, 'Hebrew-written app name'],
+  ['מני כהן', 'Meni Cohen', 'he', 'ka', false, 'personal name transliterated'],
+  ['הזמנתי Bolt', 'I ordered Bolt', 'he', 'ka', true, 'English sentence instead of Georgian'],
+  ['Thank you very much for everything', 'Thank you very much for everything', 'en', 'ro', true, 'English sentence unchanged for Romanian'],
 ];
 for (const [s, o, f, t, want, name] of cases) ok(name, u(s, o, f, t) === want);
 console.log(`${pass}/${pass + fail} passed. FAILED: ${fail ? '[' + fail + ']' : '[]'}`); process.exit(fail ? 1 : 0);

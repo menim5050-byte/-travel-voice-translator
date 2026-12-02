@@ -867,9 +867,20 @@ function warnWeakWhisper(keys) {
 
 async function toggleWhisperMic(speaker) {
   if (wState.session) {
-    const same = wState.session.speaker === speaker && !wState.session.auto;
-    wState.session.stop();
+    const prev = wState.session;
+    const same = prev.speaker === speaker && !prev.auto;
+    prev.stop();
     if (same) return; // לחיצה שנייה = עצירה, והמשפט יתומלל
+    // הקלטה של הדובר השני נעצרה: הכפתור שלו חוזר למצב רגיל (העדכונים שלה כבר לא מגיעים למסך)
+    if (!prev.auto && prev.speaker) { setMicBusyUi(prev.speaker, 'idle'); (prev.speaker === 'A' ? el.interimA : el.interimB).textContent = ''; }
+  }
+  // זיהוי של הדפדפן שעדיין פתוח (למשל אצל דובר בשפה שבה הוא עובד): נעצר עכשיו, ולא כשהוא נגמר מאוחר יותר
+  if (state.micSession) {
+    const s = state.micSession;
+    state.micSession = null;
+    state.activeMic = null;
+    if (s.handle) s.handle.stop();
+    resetMicButtons();
   }
   stopAutoTalk();
   warnWeakWhisper([langOf(speaker)]);
@@ -1102,7 +1113,7 @@ function renderPrepareRow() {
   const a = el.langA.value, b = el.langB.value, from = phraseSourceLang(a);
   if (a === b || from === b || hasPhrasebook(from, b)) { row.classList.add('hidden'); return; }
   const total = new Set(PHRASES.map(p => p[from]).filter(Boolean)).size;
-  const n = preparedCount(from, b);
+  const n = preparedCount(from, b, translateOpts('A').gender);
   const name = LANGUAGES[b].nameHe;
   const done = n >= total;
   row.classList.remove('hidden');
@@ -2268,7 +2279,7 @@ async function runReadiness() {
   add(`שיחון בלי רשת (${nB})`, () => {
     const n = PHRASES.filter(p => p[a] && p[bl]).length;
     if (n) return ['ok', `${n} משפטים מוכנים שעובדים בלי אינטרנט.`];
-    const pr = preparedCount(phraseSourceLang(a), bl);
+    const pr = preparedCount(phraseSourceLang(a), bl, translateOpts('A').gender);
     return pr ? ['ok', `${pr} משפטים שהוכנו מראש עובדים בלי אינטרנט.`]
       : ['warn', `אין שיחון מובנה ל${nB}. בלי אינטרנט המשפטים לא יעבדו: לחצו "📥 הכן לשימוש בלי אינטרנט" מתחת למשפטים המהירים.`];
   });
@@ -2538,7 +2549,7 @@ el.installBtn.addEventListener('click', async () => {
 function offlineBannerText() {
   const a = el.langA.value, b = el.langB.value;
   if (hasPhrasebook(a, b) || a === b) return 'אין חיבור לאינטרנט. המשפטים המהירים, "עוד משפטים", המועדפים ותרגומים ששמורים בזיכרון ממשיכים לעבוד.';
-  const n = preparedCount(phraseSourceLang(a), b);
+  const n = preparedCount(phraseSourceLang(a), b, translateOpts('A').gender);
   return `אין חיבור לאינטרנט. ל${LANGUAGES[b].nameHe} אין שיחון מובנה: ${n ? `${n} משפטים שהוכנו מראש,` : 'רק'} המועדפים ותרגומים ששמורים בזיכרון עובדים.`;
 }
 window.addEventListener('offline', () => showBanner(offlineBannerText(), 'warn', { sticky: true }));

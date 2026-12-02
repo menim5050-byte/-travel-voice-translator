@@ -300,12 +300,14 @@ export function phrasebookLookup(text, from, to) {
 function loadPrepared() {
   try { const d = JSON.parse(localStorage.getItem(PREPARED_KEY) || '{}'); return d && typeof d === 'object' && !Array.isArray(d) ? d : {}; } catch { return {}; }
 }
-export function preparedLookup(text, from, to) {
-  const d = loadPrepared()[`${from}|${to}`];
+// זכר/נקבה משנים את התרגום (ספרדית, צרפתית, עברית...), ולכן הם חלק מהמפתח
+const genderTag = g => ((g && (g.speaker || g.listener)) ? `|g:${g.speaker || '-'}>${g.listener || '-'}` : '');
+export function preparedLookup(text, from, to, gender) {
+  const d = loadPrepared()[`${from}|${to}${genderTag(gender)}`];
   const v = d && own(d, norm(text)) ? d[norm(text)] : null;
   return typeof v === 'string' && v ? v : null;
 }
-export function preparedCount(from, to) { const d = loadPrepared()[`${from}|${to}`]; return d ? Object.keys(d).length : 0; }
+export function preparedCount(from, to, gender) { const d = loadPrepared()[`${from}|${to}${genderTag(gender)}`]; return d ? Object.keys(d).length : 0; }
 export function hasPhrasebook(from, to) { return PHRASES.some(p => p[from] && p[to]); }
 
 /**
@@ -316,8 +318,10 @@ export async function preparePhrases(from, to, { onProgress, options = {} } = {}
   const texts = [...new Set(PHRASES.map(p => p[from]).filter(Boolean))];
   const out = {};
   const good = (src, t) => t && !looksUntranslated(src, t, from, to);
+  const gTag = genderTag(options.gender);
   let batch = null;
-  try { batch = await translateBatch(texts, from, to); } catch { batch = null; }
+  // בקשה אחת לכל המשפטים לא יודעת זכר/נקבה: כשהם הוגדרו, מתרגמים משפט-משפט
+  if (!gTag) { try { batch = await translateBatch(texts, from, to); } catch { batch = null; } }
   let done = 0;
   for (let i = 0; i < texts.length; i++) {
     const src = texts[i];
@@ -331,7 +335,8 @@ export async function preparePhrases(from, to, { onProgress, options = {} } = {}
   }
   try {
     const all = loadPrepared();
-    all[`${from}|${to}`] = { ...(all[`${from}|${to}`] || {}), ...out };
+    const k = `${from}|${to}${gTag}`;
+    all[k] = { ...(all[k] || {}), ...out };
     localStorage.setItem(PREPARED_KEY, JSON.stringify(all));
   } catch { return { saved: 0, failed: texts.length }; }
   return { saved: Object.keys(out).length, failed: texts.length - Object.keys(out).length };
@@ -572,11 +577,10 @@ export async function translate(text, from, to, options = {}) {
 
   const local = from === AUTO ? null : phrasebookLookup(clean, from, to);
   if (local) return { text: local, source: 'phrasebook' };
-  const prepared = from === AUTO ? null : preparedLookup(clean, from, to);
+  const prepared = from === AUTO ? null : preparedLookup(clean, from, to, options.gender);
   if (prepared) return { text: prepared, source: 'prepared' };
 
-  const g = options.gender || {};
-  const gTag = (g.speaker || g.listener) ? `|g:${g.speaker || '-'}>${g.listener || '-'}` : ''; // זכר/נקבה משנים את התרגום
+  const gTag = genderTag(options.gender);
   const key = `${from}|${to}${gTag}|${clean}`;
   const bad = out => looksUntranslated(clean, out, from, to);
   const cached = cacheGet(key);
