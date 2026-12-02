@@ -1,8 +1,10 @@
 """Service worker test: fast start on a slow network, safe update to a new version, offline after update.
 Runs its own server on a temporary copy of the site (port 8775): python3 tests/e2e_update.py
 """
+import os
 import functools, http.server, pathlib, shutil, subprocess, sys, tempfile, threading, time
 from playwright.sync_api import sync_playwright
+CHROME = os.environ.get('TVT_CHROME', '/usr/bin/google-chrome')  # נתיב הדפדפן; בלעדיו: ה-Chromium של Playwright
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 PORT = 8775
@@ -37,7 +39,7 @@ def deploy(tag):
     subprocess.run([sys.executable, str(site / 'tools' / 'stamp-sw.py')], check=True, capture_output=True)
 
 with sync_playwright() as p:
-    b = p.chromium.launch(executable_path='/usr/bin/google-chrome', headless=True, args=['--no-sandbox'])
+    b = p.chromium.launch(executable_path=CHROME if os.path.exists(CHROME) else None, headless=True, args=['--no-sandbox'])
     ctx = b.new_context(viewport={'width': 390, 'height': 844}, is_mobile=True, has_touch=True)
     page = ctx.new_page()
     errs = []; page.on('pageerror', lambda e: errs.append(str(e)))
@@ -71,6 +73,15 @@ with sync_playwright() as p:
     ok('share target: shared text arrives in the app (via the service worker)', picked, page.url)
     ok('share target: inbox emptied and address cleaned', page.evaluate("caches.open('share-inbox').then(c => c.keys()).then(k => k.length)") == 0 and 'share-target' not in page.url and 'shared' not in page.url, page.url)
     page.goto(URL); page.wait_for_load_state('networkidle')
+
+    # נתונים שחייבים לשרוד עדכון: מועדף, מלון ומשפטים שהוכנו מראש לגאורגית (שפה בלי שיחון מובנה)
+    page.evaluate("""() => {
+      localStorage.setItem('tvt_langA', 'he'); localStorage.setItem('tvt_langB', 'ka');
+      localStorage.setItem('tvt_hotel', 'Hotel რუსთაველი 12');
+      localStorage.setItem('tvt_favs', JSON.stringify([{ sourceLang: 'he', targetLang: 'ka', originalText: 'איפה השירותים', translatedText: 'სად არის ტუალეტი' }]));
+      localStorage.setItem('tvt_prepared_v1', JSON.stringify({ 'he|ka': { 'שלום לכולם': 'გამარჯობა ყველას' } }));
+    }""")
+    page.reload(); page.wait_for_load_state('networkidle')
 
     # עדכון כשלא באמצע שיחה: נטען אוטומטית
     deploy('v2')
@@ -106,6 +117,12 @@ with sync_playwright() as p:
     page.reload(); page.wait_for_load_state('domcontentloaded')
     page.wait_for_function("document.querySelectorAll('#quickPhrasesGrid button').length === 12")
     ok('offline after update: new version, working', 'v3' in page.inner_text('h1'))
+    ok('after update + offline: hotel kept', page.input_value('#hotelInput') == 'Hotel რუსთაველი 12', page.input_value('#hotelInput'))
+    ok('after update + offline: favorite kept', page.is_visible('#favWrap') and 'איפה השירותים' in page.inner_text('#favPhrases'))
+    page.fill('#inputA', 'שלום לכולם'); page.click('#sendBtnA'); page.wait_for_timeout(400)
+    ok('after update + offline: prepared Georgian phrase still works', page.inner_text('#outputA') == 'გამარჯობა ყველას', page.inner_text('#outputA'))
+    page.click('#hotelGoBtn'); page.wait_for_timeout(400)
+    ok('after update + offline: driver card shows the hotel (English template, marked English)', 'Hotel რუსთაველი 12' in page.inner_text('#bigTextContent') and 'אנגלית' in page.inner_text('#bigTextLangLabel'), page.inner_text('#bigTextLangLabel'))
     ok('no JS errors', not errs, str(errs))
     b.close()
 

@@ -1,8 +1,10 @@
 """Regression tests for the fixes from the 19.11.2026 audit.
 Needs a server: python3 -m http.server 8766 (from the repo root), then: python3 tests/e2e_more.py
 """
+import os
 import json, sys, time, urllib.parse
 from playwright.sync_api import sync_playwright
+CHROME = os.environ.get('TVT_CHROME', '/usr/bin/google-chrome')  # נתיב הדפדפן; בלעדיו: ה-Chromium של Playwright
 
 URL = 'http://localhost:8766/index.html'
 results = []
@@ -84,7 +86,7 @@ def reset():
     mode.update({'mm': 'ok', 'google': 'fail', 'lingva': 'fail'}); release_held(); mm_calls.clear()
 
 with sync_playwright() as p:
-    b = p.chromium.launch(executable_path='/usr/bin/google-chrome', headless=True, args=['--no-sandbox'])
+    b = p.chromium.launch(executable_path=CHROME if os.path.exists(CHROME) else None, headless=True, args=['--no-sandbox'])
     ctx, page, errs = new_page(b)
     cls = lambda sel: page.get_attribute(sel, 'class')
     tap = lambda sel: page.evaluate(f"document.querySelector('{sel}').click()")  # כפתור מאזין מהבהב, ולכן לוחצים ישירות

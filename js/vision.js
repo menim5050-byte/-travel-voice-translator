@@ -102,10 +102,14 @@ function promptFor(targetKey) {
   ].join('\n');
 }
 
-// מוציא JSON מתוך תשובת המודל, גם אם הוא עטף אותה בטקסט או ב-```json
+// מוציא JSON מתוך תשובת המודל, גם אם הוא עטף אותה בטקסט או ב-```json.
+// תשובה שנראית כמו JSON אבל קטועה או לא תקינה נזרקת (code 'bad'), כדי שלא יוצג JSON גולמי כאילו הוא התרגום.
 export function parseVisionReply(content) {
   const s = String(content || '').replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
   const a = s.indexOf('{'), b = s.lastIndexOf('}');
+  const jsonish = a >= 0 && /"(language|original|translation)"\s*:/.test(s);
+  const broken = () => Object.assign(new Error('התשובה של שירות הקריאה הגיעה קטועה או לא תקינה. התמונה שמורה, אפשר לנסות שוב.'), { code: 'bad' });
+  if (jsonish && b <= a) throw broken();
   if (a >= 0 && b > a) {
     try {
       const d = JSON.parse(s.slice(a, b + 1));
@@ -117,7 +121,7 @@ export function parseVisionReply(content) {
           .map(p => ({ amount: Number(p.amount), currency: String(p.currency || '').trim(), text: String(p.text || '').trim(), item: String(p.item || '').trim().slice(0, 60) })) : [],
         note: String(d.note || '').trim()
       };
-    } catch { /* נופלים לטקסט חופשי */ }
+    } catch { if (jsonish) throw broken(); /* אחרת נופלים לטקסט חופשי */ }
   }
   return { language: '', original: '', translation: s.replace(/^```\w*|```$/g, '').trim(), prices: [], note: '' };
 }
@@ -157,8 +161,10 @@ export async function readAndTranslate(dataUrl, targetKey, { signal } = {}) {
     if (!res.ok) { const x = visionError(res.status, text); throw Object.assign(new Error(x.text), { code: x.code, status: res.status, detail: x.msg }); }
     let d;
     try { d = JSON.parse(text); } catch { throw Object.assign(new Error('תשובה לא צפויה מהשירות.'), { code: 'bad' }); }
-    const content = d && d.choices && d.choices[0] && d.choices[0].message && d.choices[0].message.content;
-    return parseVisionReply(content);
+    const choice = d && d.choices && d.choices[0];
+    // התשובה נקטעה במגבלת האורך: תוצאה חלקית לא מוצגת כתרגום
+    if (choice && choice.finish_reason === 'length') throw Object.assign(new Error('התשובה נקטעה באמצע (הרבה טקסט בתמונה). אפשר לנסות שוב, או לצלם חלק קטן יותר.'), { code: 'truncated' });
+    return parseVisionReply(choice && choice.message && choice.message.content);
   };
   let model = await pickVisionModel(key);
   for (let attempt = 0; attempt < 3 && model; attempt++) {

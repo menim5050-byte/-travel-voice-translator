@@ -20,12 +20,12 @@ export const looksLikeGeminiKey = v => /^(AIza[0-9A-Za-z_-]{30,}|AQ\.[0-9A-Za-z.
 export function geminiAssistOn() { try { return JSON.parse(localStorage.getItem(ON_KEY) || 'true') !== false; } catch { return true; } }
 export function setGeminiAssist(on) { try { localStorage.setItem(ON_KEY, JSON.stringify(!!on)); } catch { /* ignore */ } }
 
-let authBadUntil = 0;
+const authBad = { key: '', until: 0 }; // ההשהיה שייכת למפתח שנכשל, לא למפתח חדש
 const cooling = {};            // model -> עד מתי לא לנסות (מגבלת קצב)
 const gone = new Set();        // מודלים שהושבתו
 let modelsCache = null;        // { at, list }
 export let lastGeminiError = '';
-export const geminiReady = () => !!getGeminiKey() && geminiAssistOn() && Date.now() >= authBadUntil;
+export const geminiReady = () => { const k = getGeminiKey(); return !!k && geminiAssistOn() && !(authBad.key === k && Date.now() < authBad.until); };
 
 function httpError(res, raw) {
   let detail = '';
@@ -134,8 +134,8 @@ export async function geminiReview(original, from, translated, to, { verify = tr
       };
     } catch (e) {
       lastErr = e;
-      if (e.status === 400 && /api key/i.test(e.detail || '')) { authBadUntil = Date.now() + 10 * 60000; lastGeminiError = 'מפתח Gemini לא תקין.'; throw e; }
-      if (e.status === 401 || e.status === 403) { authBadUntil = Date.now() + 10 * 60000; lastGeminiError = 'מפתח Gemini לא תקין.'; throw e; }
+      if (e.status === 400 && /api key/i.test(e.detail || '')) { authBad.key = getGeminiKey(); authBad.until = Date.now() + 10 * 60000; lastGeminiError = 'מפתח Gemini לא תקין.'; throw e; }
+      if (e.status === 401 || e.status === 403) { authBad.key = getGeminiKey(); authBad.until = Date.now() + 10 * 60000; lastGeminiError = 'מפתח Gemini לא תקין.'; throw e; }
       if (e.status === 429) { cooling[model] = Date.now() + 60000; continue; }
       if (e.status === 404) { gone.add(model); continue; }
       throw e;

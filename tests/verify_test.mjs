@@ -63,6 +63,35 @@ function mock({ google, mymemory, judge }) {
   const r = await verifyTranslation('שלום לכולם', 'he', 'x', 'ro');
   ok('verify: judge unavailable -> unknown, back-translation still returned', r.status === 'unknown' && r.back === 'משהו אחר לגמרי', JSON.stringify(r));
 }
+// זהות המנוע שתרגם בפועל (סבב 3.12.2026): Google שבודק את עצמו אינו "מנוע נוסף"
+{
+  const c = mock({ google: 'איפה התחנה הקרובה', mymemory: 'איפה התחנה הקרובה', judge: 'SAME' });
+  const r = await verifyTranslation('איפה התחנה הקרובה', 'he', 'სად არის სადგური', 'ka', 'google');
+  ok('engine: translated by Google -> back-translation by MyMemory, independent', r.status === 'ok' && r.engine === 'mymemory' && r.independent === true && c.google === 0, JSON.stringify([r, c]));
+}
+{
+  localStorage.setItem('tvt_groq_translate', 'false'); // בלי Groq: האפשרות היחידה היא אותו מנוע
+  mock({ google: 'איפה התחנה הקרובה', mymemory: 'fail', judge: 'SAME' });
+  const r = await verifyTranslation('איפה התחנה הקרובה', 'he', 'სად არის სადგური', 'ka', 'google');
+  ok('engine: only Google available -> same engine, NOT independent', r.status === 'ok' && r.engine === 'google' && r.independent === false, JSON.stringify(r));
+  localStorage.removeItem('tvt_groq_translate');
+}
+{
+  mock({ google: 'איפה התחנה הקרובה', judge: 'SAME' });
+  const r = await verifyTranslation('איפה התחנה הקרובה', 'he', 'სად არის სადგური', 'ka', 'cache');
+  ok('engine: unknown engine (old cache entry) -> never marked independent', r.status === 'ok' && r.independent === false, JSON.stringify(r));
+}
+{
+  mock({ google: 'איפה התחנה הקרובה', judge: 'SAME' });
+  const r = await verifyTranslation('איפה התחנה הקרובה', 'he', 'სად არის სადგური', 'ka', 'groq');
+  ok('engine: translated by Groq -> Google back-translation is independent', r.status === 'ok' && r.engine === 'google' && r.independent === true, JSON.stringify(r));
+}
+{
+  // התרגום החוזר החזיר את הטקסט הגאורגי עצמו: זו לא בדיקה, עוברים ל-MyMemory
+  const c = mock({ google: 'სად არის სადგური', mymemory: 'איפה התחנה הקרובה', judge: 'SAME' });
+  const r = await verifyTranslation('איפה התחנה הקרובה', 'he', 'სად არის სადგური', 'ka', 'groq');
+  ok('engine: back-translation not in the source language is skipped', r.status === 'ok' && r.engine === 'mymemory' && c.google >= 1, JSON.stringify(r));
+}
 {
   mock({ google: 'x', judge: 'maybe?' });
   let threw = false; try { await judgeSameMeaning('a', 'b', 'he'); } catch { threw = true; }

@@ -22,4 +22,22 @@ ok('missing listed in original order', (m => m && m.missing.join(',') === '12,3'
 ok('room 12 floor 3 swapped is still the same numbers', numberMismatch('חדר 12 קומה 3', 'Room 3, floor 12') === null);
 ok('1,500 baht equals 1500', numberMismatch('1,500 באט', '1500 baht') === null);
 ok('Arabic decimal separator', numberMismatch('2.5 كم', '٢٫٥ كم') === null);
+// סבב 3.12.2026
+ok('50 lari -> 15 is flagged', (m => m && m.source.join() === '50' && m.translated.join() === '15')(numberMismatch('זה עולה 50 לארי', 'ეს ღირს 15 ლარი')));
+ok('minus lost: −5° -> 5° is flagged', !!numberMismatch('בחוץ ‎−5°', 'გარეთ 5°'));
+ok('minus kept: −5° equals -5° (different minus signs)', numberMismatch('בחוץ −5°', 'outside -5°C') === null);
+ok('hyphen after a Hebrew prefix is not a minus (ל-2 לילות)', numberMismatch('ל-2 לילות', 'for 2 nights') === null);
+ok('phone and ranges keep their hyphens as separators', numberMismatch('052-1234567, 10-12', '052-1234567, 10-12') === null);
+ok('time 14:30 equals 14.30 and 14h30', numberMismatch('בשעה 14:30', 'à 14h30') === null && numberMismatch('בשעה 14:30', 'um 14.30 Uhr') === null);
+ok('time 09:05 equals 9:05', numberMismatch('בשעה 09:05', 'at 9:05') === null);
+ok('time changed is flagged (14:30 -> 4:30)', !!numberMismatch('בשעה 14:30', 'at 4:30'));
+ok('full-width digits (Japanese) normalized', numberMismatch('בשעה 14:30, 50 לארי', '１４：３０、５０ラリ') === null);
+ok('Devanagari and Persian digits normalized', numberMismatch('50', '५०') === null && numberMismatch('50', '۵۰') === null);
+ok('thousands with a non-breaking / narrow space', numberMismatch('1,500', '1 500') === null && numberMismatch('1.500', '1 500') === null);
+ok('phone prefix 052 -> 52 is flagged', !!numberMismatch('התקשר 052-1234567', 'Call 52-1234567'));
+ok('1,500 -> 15,00 is flagged', !!numberMismatch('1,500 לארי', '15,00 ლარი'));
+// מגבלה ידועה: הבדיקה משווה את אוסף הערכים ולא את התפקיד שלהם. חדר 12 וקומה 3 שהתחלפו לא מזוהים (ראו README),
+// ושינוי סדר לגיטימי בתרגום לא מתריע.
+ok('known limit: room 12 / floor 3 swapped is NOT detected (values compared, not roles)', numberMismatch('חדר 12 קומה 3', 'ოთახი 3, სართული 12') === null);
+ok('legit reordering (date order in another language) does not alarm', numberMismatch('ב-3 בדצמבר בשעה 14:30', 'December 3 at 14:30') === null);
 console.log(`${pass}/${pass + fail} passed. FAILED: ${fail ? '[' + fail + ']' : '[]'}`); process.exit(fail ? 1 : 0);

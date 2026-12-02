@@ -3,8 +3,10 @@ Needs a server: python3 -m http.server 8766 (from the repo root), then: python3 
 Unlike the other e2e files, the translation mocks here return text in the real target script,
 so the "is it really in the target language" check (looksUntranslated) stays ON.
 """
+import os
 import json, sys, urllib.parse
 from playwright.sync_api import sync_playwright
+CHROME = os.environ.get('TVT_CHROME', '/usr/bin/google-chrome')  # נתיב הדפדפן; בלעדיו: ה-Chromium של Playwright
 
 URL = 'http://localhost:8766/index.html'
 results = []
@@ -49,7 +51,7 @@ def google_route(route):
     else: route.abort()
 
 with sync_playwright() as p:
-    b = p.chromium.launch(executable_path='/usr/bin/google-chrome', headless=True, args=['--no-sandbox'])
+    b = p.chromium.launch(executable_path=CHROME if os.path.exists(CHROME) else None, headless=True, args=['--no-sandbox'])
     ctx = b.new_context(viewport={'width': 360, 'height': 740}, is_mobile=True, has_touch=True, service_workers='block', locale='he-IL')
     ctx.add_init_script(MOCK)
     page = ctx.new_page()

@@ -101,11 +101,13 @@ const GROQ_TR_MAX_BYTES = 6000;
 export const TEXT_CANDIDATES = ['openai/gpt-oss-120b', 'openai/gpt-oss-20b', 'qwen/qwen3.8-27b'];
 const textModelGone = new Set();
 const textModelCooling = {}; // model -> עד מתי לא לנסות (מגבלת קצב, לכל מודל בנפרד)
-let groqAuthBadUntil = 0;
+// השהיה אחרי שגיאת הרשאה שייכת למפתח שנכשל. מפתח חדש שהמשתמש שמר נוסה מיד, ולא מחכה להשהיה של הקודם.
+const groqAuthBad = { key: '', until: 0 };
 export let lastGroqTranslateError = '';
 export function groqTranslateOn() { try { return JSON.parse(localStorage.getItem(GROQ_TR_KEY) || 'true') !== false; } catch { return true; } }
 export function setGroqTranslate(on) { try { localStorage.setItem(GROQ_TR_KEY, JSON.stringify(!!on)); } catch { /* ignore */ } }
-const groqReady = () => !!getGroqKey() && groqTranslateOn() && Date.now() >= groqAuthBadUntil;
+const groqKeyPaused = key => groqAuthBad.key === key && Date.now() < groqAuthBad.until;
+const groqReady = () => { const k = getGroqKey(); return !!k && groqTranslateOn() && !groqKeyPaused(k); };
 
 async function pickTextModels(key) {
   const ids = await availableModels(key);
@@ -170,8 +172,13 @@ async function groqRequest(model, messages, { signal, reasoning, maxTokens, time
       try { detail = JSON.parse(raw).error.message || ''; } catch { detail = raw.slice(0, 200); }
       throw Object.assign(new Error('groq ' + res.status), { status: res.status, detail, retryAfter: Number(res.headers.get('retry-after')) || 0 });
     }
-    const d = JSON.parse(raw);
-    return String((d && d.choices && d.choices[0] && d.choices[0].message && d.choices[0].message.content) || '');
+    let d;
+    try { d = JSON.parse(raw); } catch { throw Object.assign(new Error('groq: bad reply'), { code: 'bad' }); }
+    const choice = d && d.choices && d.choices[0];
+    // תשובה שנקטעה במגבלת האורך (HTTP 200 עם finish_reason=length) היא תרגום חלקי: לא מאשרים, לא שומרים
+    // ולא מקריאים אותה. השגיאה מעבירה את התרגום לגיבוי, בתוך מגבלות הזמן הרגילות.
+    if (choice && choice.finish_reason === 'length') throw Object.assign(new Error('groq: cut off at the length limit'), { code: 'truncated' });
+    return String((choice && choice.message && choice.message.content) || '');
   } finally {
     clearTimeout(timer);
     if (signal) signal.removeEventListener('abort', onOuter);
@@ -194,7 +201,7 @@ async function withGroqModels(run, signal, prefer = '') {
     } catch (e) {
       lastErr = e;
       if (e.status === 401 || e.status === 403) {
-        groqAuthBadUntil = Date.now() + 10 * 60000;
+        groqAuthBad.key = getGroqKey(); groqAuthBad.until = Date.now() + 10 * 60000;
         lastGroqTranslateError = 'מפתח Groq לא תקין. התרגום עובר בינתיים לשירותים הרגילים.';
         throw e;
       }
@@ -209,7 +216,9 @@ async function withGroqModels(run, signal, prefer = '') {
 async function viaGroq(text, from, to, signal, opts) {
   const messages = [{ role: 'system', content: groqPrompt(from, to, opts) }, { role: 'user', content: text }];
   return withGroqModels(async (model, reasoning) => {
-    const out = cleanLlm(await groqRequest(model, messages, { signal, reasoning, maxTokens: Math.min(8192, 600 + text.length * 4) }), text);
+    // תקציב נדיב: גאורגית ותאית צורכות הרבה אסימונים לכל מילה, ו"החשיבה" של המודל נספרת באותו תקציב.
+    // תשובה שבכל זאת נקטעה נזרקת ב-groqRequest (finish_reason=length) ולא מתקבלת כתרגום.
+    const out = cleanLlm(await groqRequest(model, messages, { signal, reasoning, maxTokens: Math.min(8192, 1000 + text.length * 8) }), text);
     if (!out) throw new Error('groq: empty');
     if (out.length > text.length * 4 + 200) throw new Error('groq: not a translation'); // המודל "דיבר" במקום לתרגם
     return out;
@@ -218,7 +227,9 @@ async function viaGroq(text, from, to, signal, opts) {
 
 /**
  * מתרגם רשימת קטעים מאותה שיחה בבקשה אחת (מצב האזנה): מהיר יותר, חוסך במגבלות של Groq,
- * והמודל רואה את כל השיחה. מחזיר מערך באותו אורך, או null כשאי אפשר (ואז מתרגמים קטע-קטע).
+ * והמודל רואה את כל השיחה. מחזיר מערך באותו אורך ובאותו סדר, או null כשאי אפשר (ואז מתרגמים קטע-קטע).
+ * כל פריט נבדק בנפרד: פריט שאינו מחרוזת, ריק, ארוך מדי או לא בשפת היעד מוחזר כ-null,
+ * והקורא מתרגם רק אותו שוב. הפריטים התקינים נשמרים במקומם.
  */
 export async function translateBatch(texts, from, to) {
   const items = (texts || []).map(t => String(t || '').trim());
@@ -244,8 +255,10 @@ export async function translateBatch(texts, from, to) {
       const arr = d && Array.isArray(d.t) ? d.t : null;
       if (!arr || arr.length !== items.length) throw new Error('groq batch: wrong shape');
       return arr.map((t, i) => {
+        if (!items[i]) return '';
+        if (typeof t !== 'string') return null;
         const out = cleanLlm(t, items[i]);
-        if (items[i] && (!out || out.length > items[i].length * 4 + 200)) throw new Error('groq batch: bad item');
+        if (!out || out.length > items[i].length * 4 + 200 || looksUntranslated(items[i], out, from, to)) return null;
         return out;
       });
     });
@@ -284,6 +297,19 @@ function cachePut(key, value, gen) {
   } catch { /* אחסון מלא או חסום, ממשיכים בלי זיכרון */ }
 }
 export function clearCache() { cacheGen++; try { localStorage.removeItem(CACHE_KEY); } catch { /* ignore */ } }
+// לפני 3.12.2026 תשובה קטועה של Groq (finish_reason=length) נשמרה בזיכרון כתרגום מלא, ואין דרך לזהות אותה בדיעבד.
+// לכן פעם אחת מוחקים מהזיכרון את התרגומים שמקורם ב-Groq. הם יתורגמו מחדש בפעם הבאה שיש רשת.
+const CACHE_FIX_KEY = 'tvt_cache_fix_groq_length';
+(function purgeGroqCacheOnce() {
+  try {
+    if (typeof localStorage === 'undefined' || localStorage.getItem(CACHE_FIX_KEY)) return;
+    const c = loadCache();
+    let removed = 0;
+    for (const k of Object.keys(c)) if (c[k] && typeof c[k] === 'object' && c[k].s === 'groq') { delete c[k]; removed++; }
+    if (removed) localStorage.setItem(CACHE_KEY, JSON.stringify(c));
+    localStorage.setItem(CACHE_FIX_KEY, '1');
+  } catch { /* ignore */ }
+})();
 export function cacheSize() { return Object.keys(loadCache()).length; }
 
 /* ---------- שיחון ---------- */
@@ -400,6 +426,39 @@ export function splitText(text, maxBytes) {
   sentences(text).forEach(add);
   push(cur);
   return out;
+}
+
+/**
+ * מחלק טקסט ארוך ששותף אל המתורגמן לחלקים של עד max יחידות UTF-16 (כמו String.length), בלי לאבד אף משפט.
+ * חותך בסוף משפט, ואם אין, ברווח. בלי רווח חותכים בין גרפמות שלמות, ולכן אף פעם לא באמצע אימוג׳י,
+ * דגל, גוון עור או רצף ZWJ (למשל אימוג׳י של משפחה).
+ */
+const graphemes = s => (typeof Intl !== 'undefined' && Intl.Segmenter
+  ? Array.from(new Intl.Segmenter(undefined, { granularity: 'grapheme' }).segment(s), x => x.segment)
+  : Array.from(s));
+export function splitShared(text, max = 4000) {
+  let rest = String(text || '').trim();
+  const parts = [];
+  while (rest.length > max) {
+    const win = rest.slice(0, max);
+    let cut = -1;
+    const re = /[.!?؟…。！？\n]+["'”»)\]]*\s+/g;
+    let m, last = null;
+    while ((m = re.exec(win))) last = m;
+    if (last && last.index + last[0].length >= max * 0.4) cut = last.index + last[0].length;
+    if (cut < 0) { const ws = win.search(/\s\S*$/); if (ws >= max * 0.4) cut = ws + 1; }
+    // רווח שנבחר בתוך רצף אימוג׳י לא קיים (רווח אינו חלק מגרפמה), ולכן החיתוך ברווח בטוח
+    if (cut < 0) {
+      let len = 0;
+      for (const g of graphemes(rest.slice(0, max + 16))) { if (len + g.length > max) break; len += g.length; }
+      cut = Math.max(1, len);
+    }
+    const piece = rest.slice(0, cut).trim();
+    if (piece) parts.push(piece);
+    rest = rest.slice(cut).trimStart();
+  }
+  if (rest) parts.push(rest);
+  return parts;
 }
 
 async function fetchJson(url, timeoutMs, outer) {
@@ -521,25 +580,39 @@ export async function judgeSameMeaning(original, backTranslated, lang) {
 }
 
 /**
- * אימות עצמאי של תרגום: מתרגם אותו חזרה במנוע אחר (Google, ואם נכשל MyMemory) ומשווה משמעות לשפת המקור.
- * מחזיר { status: 'ok' | 'warn' | 'unknown', back, note, engine }.
+ * אימות של תרגום בתרגום חוזר: מתרגם אותו חזרה לשפת המקור ומשווה משמעות.
+ * engine = המנוע שתרגם בפועל (גם כשהתרגום הגיע מהזיכרון). התרגום החוזר נעשה קודם במנוע אחר
+ * (Google, MyMemory, ואם יש מפתח גם Groq), ורק כשאין אחר זמין, באותו מנוע.
+ * מחזיר { status: 'ok' | 'warn' | 'unknown', back, note, engine, independent }.
+ * independent = true רק כשידוע שהתרגום החוזר נעשה במנוע אחר מזה שתרגם.
  * 'unknown' = לא הצלחנו לבדוק (אין רשת או אין מפתח), ואין להציג אותו כאישור.
  */
-export async function verifyTranslation(original, from, translated, to) {
-  if (looksUntranslated(original, translated, from, to)) return { status: 'warn', back: '', note: 'נראה שהטקסט לא תורגם לשפת היעד', engine: '', untranslated: true };
+export const ENGINE_NAMES = { google: 'Google', mymemory: 'MyMemory', groq: 'Groq', azure: 'Microsoft' };
+const BACK_ENGINES = ['google', 'mymemory', 'groq'];
+export async function verifyTranslation(original, from, translated, to, engine = '') {
+  if (looksUntranslated(original, translated, from, to)) return { status: 'warn', back: '', note: 'נראה שהטקסט לא תורגם לשפת היעד', engine: '', untranslated: true, independent: false };
   // טקסט שחזר כמו שהוא (שם, מספר) אי אפשר לאמת בתרגום חוזר: הוא יחזור זהה גם אם לא תורגם
-  if (norm(translated) === norm(original)) return { status: 'unknown', back: '', note: '', engine: '' };
-  let back = '', engine = '';
-  for (const svc of ['google', 'mymemory']) {
-    try { back = String(await probeTranslator(svc, translated, to, from) || '').trim(); engine = svc; if (back) break; } catch { /* מנסים את הבא */ }
+  if (norm(translated) === norm(original)) return { status: 'unknown', back: '', note: '', engine: '', independent: false };
+  const known = own(ENGINE_NAMES, engine);
+  const usable = s => s !== 'groq' || groqReady();
+  const order = BACK_ENGINES.filter(s => s !== engine && usable(s));
+  if (known && BACK_ENGINES.includes(engine) && usable(engine)) order.push(engine); // אחרון: אותו מנוע, ומסומן ככזה
+  let back = '', used = '';
+  for (const svc of order) {
+    try {
+      const b = String(await probeTranslator(svc, translated, to, from) || '').trim();
+      // תרגום חוזר שלא חזר בשפת המקור (למשל הטקסט עצמו) אינו בדיקה: מנסים את הבא
+      if (b && !looksUntranslated(translated, b, to, from)) { back = b; used = svc; break; }
+    } catch { /* מנסים את הבא */ }
   }
-  if (!back) return { status: 'unknown', back: '', note: '', engine: '' };
-  if (norm(back) === norm(original)) return { status: 'ok', back, note: '', engine };
+  const independent = known && !!used && used !== engine;
+  if (!back) return { status: 'unknown', back: '', note: '', engine: '', independent: false };
+  if (norm(back) === norm(original)) return { status: 'ok', back, note: '', engine: used, independent };
   try {
     const j = await judgeSameMeaning(original, back, from);
-    return { status: j.same ? 'ok' : 'warn', back, note: j.note, engine };
+    return { status: j.same ? 'ok' : 'warn', back, note: j.note, engine: used, independent };
   } catch {
-    return { status: 'unknown', back, note: '', engine };
+    return { status: 'unknown', back, note: '', engine: used, independent };
   }
 }
 
