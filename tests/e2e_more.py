@@ -219,7 +219,23 @@ with sync_playwright() as p:
     ok('face-to-face: big text for B opens rotated toward B', 'face-to-face-flip' in cls('#bigTextModal'))
     page.click('#bigTextCloseBtn'); page.click('#flipModeBtn'); page.select_option('#langB', 'en')
 
-    # 16. אזור לחיצה מוגדל: נגיעה 10px מעל "הגדל" עדיין פוגעת בו
+    # 15ב. גאורגית: קוד ka לתרגום, ka-GE לזיהוי הדיבור, הצד של ב׳ בגאורגית, ואזהרה מתאימה כשאין קול
+    reset()
+    page.select_option('#langB', 'ka'); page.fill('#inputA', 'איפה המלון'); page.click('#sendBtnA')
+    page.wait_for_function("document.getElementById('outputA').textContent.startsWith('MM:')", timeout=8000)
+    ok('Georgian: translation asked as he|ka, then verified back ka|he', any('langpair=he%7Cka' in u for u in mm_calls) and any('langpair=ka%7Che' in u for u in mm_calls), str([u[-45:] for u in mm_calls]))
+    page.wait_for_timeout(200)
+    ok('Georgian: no Google voice -> show on screen, no install advice', 'אין קול לשפה הזו' in page.inner_text('#statusBannerText') and 'להתקין' not in page.inner_text('#statusBannerText'), page.inner_text('#statusBannerText'))
+    page.click('#flipModeBtn'); page.wait_for_timeout(200)
+    ok('face-to-face Georgian: B side in Georgian', page.inner_text('#micLabelB') == 'დააჭირეთ და ილაპარაკეთ' and page.get_attribute('#panelB', 'dir') == 'ltr')
+    page.click('#flipModeBtn')
+    tap('#micBtnB'); page.wait_for_timeout(100)
+    ok('Georgian: phone speech recognition in ka-GE', page.evaluate('window.__recs[window.__recs.length-1].lang') == 'ka-GE')
+    page.evaluate("window.__say('სად არის სასტუმრო')"); page.wait_for_timeout(200)
+    ok('Georgian: speech captured into B', page.input_value('#inputB') == 'სად არის სასტუმრო')
+    page.select_option('#langB', 'en'); reset()
+
+    # 16.אזור לחיצה מוגדל: נגיעה 10px מעל "הגדל" עדיין פוגעת בו
     hit = page.evaluate("""(()=>{const b=document.getElementById('bigTextBtnA');b.scrollIntoView({block:'center'});const r=b.getBoundingClientRect();
       const e=document.elementFromPoint(r.left+r.width/2, r.top-10);return e===b;})()""")
     ok('enlarged tap area on small buttons', hit)
@@ -613,6 +629,14 @@ with sync_playwright() as p:
     page7.click('#autoTalkBtn'); page7.wait_for_timeout(700); say(page7, 900)
     page7.wait_for_function("document.getElementById('outputA').textContent === 'MM:תודה רבה על כל העזרה היום'", timeout=8000)
     ok('auto speaker: Hebrew script -> speaker A even if Whisper guessed wrong', 'דובר א׳' in page7.inner_text('#autoTalkStatus'))
+    # גאורגית: Whisper טועה בשפה, הכתב הגאורגי מכריע לטובת דובר ב׳, ואזהרה חד-פעמית ש-Whisper חלש בגאורגית
+    langB0 = page7.eval_on_selector('#langB', 'e => e.value'); page7.select_option('#langB', 'ka')
+    wq['queue'].append(('russian', 'სად არის მეტროს სადგური'))
+    page7.click('#autoTalkBtn'); page7.wait_for_timeout(100); warn_ka = page7.inner_text('#statusBannerText'); page7.wait_for_timeout(600); say(page7, 900)
+    page7.wait_for_function("document.getElementById('outputB').textContent === 'MM:სად არის მეტროს სადგური'", timeout=8000)
+    ok('auto speaker: Georgian script -> speaker B even if Whisper guessed wrong', 'langpair=ka%7Che' in mm_calls[-1] and 'גאורגית' in page7.inner_text('#autoTalkStatus'), page7.inner_text('#autoTalkStatus'))
+    ok('whisper + Georgian: warning recommends the phone recognizer', 'Whisper מזהה גאורגית' in warn_ka and 'של הטלפון' in warn_ka, warn_ka)
+    page7.select_option('#langB', langB0)
     # מצב רציף: אחרי משפט והקראה, מתחיל להאזין שוב לבד
     page7.check('#autoTalkLoop'); g0 = page7.evaluate('window.__gum')
     wq['queue'].append(('romanian', 'Mulțumesc frumos pentru tot ajutorul'))

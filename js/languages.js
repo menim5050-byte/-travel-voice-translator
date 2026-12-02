@@ -1,4 +1,4 @@
-// 22 שפות. mm = קוד ל-MyMemory, lingva = קוד ל-Lingva (שם עברית היא iw ולא he).
+// 23 שפות. mm = קוד ל-MyMemory, lingva = קוד ל-Lingva (שם עברית היא iw ולא he).
 const L = (nameHe, native, code, dir, mm, lingva) => ({ nameHe, native, speechCode: code, ttsCode: code, dir, mm, lingva });
 
 // משפט קצר בכל שפה ל"בדיקת שמע" ולכפתור "השמע דוגמה" בהגדרות
@@ -16,6 +16,7 @@ const SAMPLES = {
   pt: "Teste de áudio, olá",
   el: "Δοκιμή ήχου, γεια σας",
   tr: "Ses testi, merhaba",
+  ka: "ხმის შემოწმება, გამარჯობა",
   hu: "Hangteszt, helló",
   cs: "Zkouška zvuku, dobrý den",
   pl: "Test dźwięku, dzień dobry",
@@ -41,6 +42,7 @@ export const LANGUAGES = {
   pt: L('פורטוגזית', 'Português', 'pt-PT', 'ltr', 'pt', 'pt'),
   el: L('יוונית', 'Ελληνικά', 'el-GR', 'ltr', 'el', 'el'),
   tr: L('טורקית', 'Türkçe', 'tr-TR', 'ltr', 'tr', 'tr'),
+  ka: L('גאורגית', 'ქართული', 'ka-GE', 'ltr', 'ka', 'ka'),
   hu: L('הונגרית', 'Magyar', 'hu-HU', 'ltr', 'hu', 'hu'),
   cs: L('צ׳כית', 'Čeština', 'cs-CZ', 'ltr', 'cs', 'cs'),
   pl: L('פולנית', 'Polski', 'pl-PL', 'ltr', 'pl', 'pl'),

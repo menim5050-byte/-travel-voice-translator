@@ -49,7 +49,7 @@ export const isModelGone = e => e && (e.status === 404 || (e.status === 400 && !
 export const ENGLISH_NAME = {
   he: 'Hebrew', en: 'English', ro: 'Romanian', ar: 'Arabic', th: 'Thai', ru: 'Russian', es: 'Spanish', fr: 'French',
   de: 'German', it: 'Italian', pt: 'Portuguese', el: 'Greek', tr: 'Turkish', hu: 'Hungarian', cs: 'Czech', pl: 'Polish',
-  nl: 'Dutch', ja: 'Japanese', ko: 'Korean', zh: 'Chinese (Simplified)', vi: 'Vietnamese', hi: 'Hindi'
+  nl: 'Dutch', ja: 'Japanese', ko: 'Korean', zh: 'Chinese (Simplified)', vi: 'Vietnamese', hi: 'Hindi', ka: 'Georgian'
 };
 
 /** מקטין את התמונה בטלפון לפני השליחה (מהר יותר וזול יותר בגלישה). מחזיר { dataUrl, width, height, bytes }. */

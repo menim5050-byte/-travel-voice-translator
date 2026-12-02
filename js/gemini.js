@@ -7,7 +7,7 @@ export const GEMINI_BASE = 'https://generativelanguage.googleapis.com/v1beta';
 const KEY = 'tvt_gemini_key';
 const ON_KEY = 'tvt_gemini_assist';
 // שפות שמני לא קורא: מוסיפים הגייה (כתב לטיני + עברית)
-export const PRON_LANGS = new Set(['ja', 'zh', 'th', 'ko', 'ar', 'ru', 'hi', 'el']);
+export const PRON_LANGS = new Set(['ja', 'zh', 'th', 'ko', 'ar', 'ru', 'hi', 'el', 'ka']);
 const FALLBACK_MODELS = ['gemini-flash-lite-latest', 'gemini-flash-latest'];
 
 export function getGeminiKey() { try { return localStorage.getItem(KEY) || ''; } catch { return ''; } }

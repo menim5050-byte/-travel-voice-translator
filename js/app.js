@@ -211,6 +211,11 @@ function reveal(speaker) {
 
 /* ---------- הקראה ---------- */
 const warnedVoice = new Set();
+// לפי רשימות מנועי ההקראה באנדרואיד, במנוע של Google אין קול גאורגי (יש ב-RHVoice וב-eSpeak).
+const NO_GOOGLE_VOICE = new Set(['ka']);
+const missingVoiceTip = k => (NO_GOOGLE_VOICE.has(k)
+  ? 'במנוע ההקראה של Google אין קול לשפה הזו. הראו את התרגום על המסך עם "הגדל".'
+  : 'אפשר להתקין קול (הסבר בהגדרות). בינתיים אפשר להשתמש ב"הגדל" ולהראות את הטקסט.');
 function speakText(text, langKey, { auto = false } = {}) {
   if (!text) return;
   if (!speechSupport.tts) {
@@ -223,7 +228,7 @@ function speakText(text, langKey, { auto = false } = {}) {
   }
   if (voicesLoaded() && !hasVoice(langKey) && !warnedVoice.has(langKey)) {
     warnedVoice.add(langKey);
-    showBanner(`לא נמצא במכשיר קול ל${LANGUAGES[langKey].nameHe}. אפשר להתקין קול (הסבר בהגדרות). בינתיים אפשר להשתמש ב"הגדל" ולהראות את הטקסט.`, 'warn');
+    showBanner(`לא נמצא במכשיר קול ל${LANGUAGES[langKey].nameHe}. ${missingVoiceTip(langKey)}`, 'warn');
   }
   speak(text, langKey, {
     onError: e => showBanner(`ההקראה הקולית נחסמה או שאין קול מותקן עבור ${LANGUAGES[langKey].nameHe} (${e}). בדוק שהצליל פועל.`, 'warn')
@@ -662,7 +667,7 @@ function setMicBusyUi(speaker, mode) {
   } else resetMicButton(speaker);
 }
 
-const SCRIPT_OF = { he: /[֐-׿]/, ar: /[؀-ۿ]/, th: /[฀-๿]/, ru: /[Ѐ-ӿ]/, el: /[Ͱ-Ͽ]/, hi: /[ऀ-ॿ]/, ko: /[가-힯]/, ja: /[぀-ヿ]/ };
+const SCRIPT_OF = { he: /[֐-׿]/, ar: /[؀-ۿ]/, th: /[฀-๿]/, ru: /[Ѐ-ӿ]/, el: /[Ͱ-Ͽ]/, hi: /[ऀ-ॿ]/, ko: /[가-힯]/, ja: /[぀-ヿ]/, ka: /[\u10A0-\u10FF\u1C90-\u1CBF\u2D00-\u2D2F]/ };
 // מי דיבר: לפי השפה ש-Whisper זיהה, ואם הכתב חד-משמעי (עברית, תאית, ערבית...) הכתב מכריע
 function decideSpeaker(text, detected) {
   const a = el.langA.value, b = el.langB.value;
@@ -769,6 +774,16 @@ function warnLowConfidence(confidence, langKey) {
 }
 
 // כפתור מיקרופון של דובר, כשמנוע הזיהוי הוא Whisper
+// שפות ש-Whisper מזהה בהן בצורה חלשה. גאורגית: שיעור שגיאות אותיות של כ-20% (FLEURS / Common Voice, מודל large-v3).
+const WEAK_WHISPER = new Set(['ka']);
+const warnedWhisper = new Set();
+function warnWeakWhisper(keys) {
+  const k = keys.find(x => WEAK_WHISPER.has(x) && !warnedWhisper.has(x));
+  if (!k) return;
+  warnedWhisper.add(k);
+  showBanner(`Whisper מזהה ${LANGUAGES[k].nameHe} עם הרבה טעויות. אם התמלול לא נראה נכון, עברו בהגדרות לזיהוי "📱 של הטלפון".`, 'warn');
+}
+
 async function toggleWhisperMic(speaker) {
   if (wState.session) {
     const same = wState.session.speaker === speaker && !wState.session.auto;
@@ -776,6 +791,7 @@ async function toggleWhisperMic(speaker) {
     if (same) return; // לחיצה שנייה = עצירה, והמשפט יתומלל
   }
   stopAutoTalk();
+  warnWeakWhisper([langOf(speaker)]);
   state.activeMic = speaker;
   const interimEl = speaker === 'A' ? el.interimA : el.interimB;
   const inputEl = speaker === 'A' ? el.inputA : el.inputB;
@@ -825,6 +841,7 @@ async function autoTalkLoop() {
   stopSpeaking();
   if (state.activeMic) stopRecognition();
   if (wState.session) wState.session.stop();
+  warnWeakWhisper([el.langA.value, el.langB.value]);
   wState.auto.on = true;
   keepScreenOn();
   let empties = 0;
@@ -2087,7 +2104,9 @@ async function runReadiness() {
   add(`קולות הקראה (${nA} ו${nB})`, async () => {
     if (!speechSupport.tts) return ['bad', 'הדפדפן לא תומך בהקראה.'];
     if (!voicesLoaded()) await pause(800);
-    const miss = [...new Set([a, bl])].filter(k => !hasVoice(k)).map(k => LANGUAGES[k].nameHe);
+    const missKeys = [...new Set([a, bl])].filter(k => !hasVoice(k));
+    const miss = missKeys.map(k => LANGUAGES[k].nameHe);
+    if (missKeys.length && missKeys.every(k => NO_GOOGLE_VOICE.has(k))) return ['warn', `אין קול ב${miss.join(' וב')}: במנוע של Google אין קול כזה. מראים את התרגום על המסך עם "הגדל".`];
     return miss.length ? ['warn', `חסר קול ב${miss.join(' וב')}. איך מתקינים: "קולות הקראה במכשיר" למטה.`] : ['ok', 'יש קול לשתי השפות.'];
   });
   add(`שיחון בלי רשת (${nB})`, () => {
@@ -2240,7 +2259,7 @@ el.testAudioBtn.addEventListener('click', () => {
   const fail = e => showBanner(`ההקראה נכשלה (${e}). בדוק שהצליל פועל.`, 'warn');
   // הדוגמה השנייה מתחילה רק כשהראשונה הסתיימה באמת (לא כשנעצרה)
   speak(LANGUAGES[a].sample, a, { onEnd: () => speak(LANGUAGES[b].sample, b, { onError: fail }), onError: fail });
-  if (!hasVoice(a) && voicesLoaded()) showBanner(`חסר קול ל${LANGUAGES[a].nameHe} במכשיר. הסבר להתקנה בהגדרות.`, 'warn');
+  if (!hasVoice(a) && voicesLoaded()) showBanner(`חסר קול ל${LANGUAGES[a].nameHe} במכשיר. ${missingVoiceTip(a)}`, 'warn');
 });
 
 el.copyBtnA.addEventListener('click', () => copyOutput('A', el.copyBtnA));

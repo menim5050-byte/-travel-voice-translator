@@ -62,7 +62,7 @@ with sync_playwright() as p:
     page.goto(URL); page.wait_for_load_state('networkidle')
     page.screenshot(path=f'{OUT}/m1_home.png',full_page=True)
     ok('rtl+title','מתורגמן' in page.title() and page.evaluate('document.documentElement.dir')=='rtl')
-    ok('22 languages per select', page.locator('#langA option').count()==22 and page.locator('#langB option').count()==22)
+    ok('23 languages per select', page.locator('#langA option').count()==23 and page.locator('#langB option').count()==23)
     ok('quick phrases = 12', page.locator('#quickPhrasesGrid button').count()==12)
 
     # תרגום מקלדת דרך MyMemory

@@ -40,6 +40,7 @@ const SYMBOLS = {
   'aed': 'AED', 'د.إ': 'AED', 'dh': 'AED', 'dhs': 'AED', '₺': 'TRY', 'tl': 'TRY', 'try': 'TRY',
   '₽': 'RUB', 'руб': 'RUB', 'р': 'RUB', 'rub': 'RUB', '₩': 'KRW', 'krw': 'KRW', '₫': 'VND', 'vnd': 'VND', 'đ': 'VND',
   '₹': 'INR', 'rs': 'INR', 'inr': 'INR', 'kč': 'CZK', 'czk': 'CZK', 'zł': 'PLN', 'pln': 'PLN', 'ft': 'HUF', 'huf': 'HUF',
+  '₾': 'GEL', 'gel': 'GEL', 'lari': 'GEL', 'ლარი': 'GEL',
   'jd': 'JOD', 'jod': 'JOD', 'egp': 'EGP', 'e£': 'EGP', 'ج.م': 'EGP', '£e': 'EGP'
 };
 

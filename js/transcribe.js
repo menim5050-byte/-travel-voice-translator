@@ -20,7 +20,7 @@ const NAME_TO_KEY = {
   hebrew: 'he', english: 'en', romanian: 'ro', moldavian: 'ro', moldovan: 'ro', arabic: 'ar', thai: 'th', russian: 'ru',
   spanish: 'es', castilian: 'es', french: 'fr', german: 'de', italian: 'it', portuguese: 'pt', greek: 'el', turkish: 'tr',
   hungarian: 'hu', czech: 'cs', polish: 'pl', dutch: 'nl', flemish: 'nl', japanese: 'ja', korean: 'ko', chinese: 'zh',
-  mandarin: 'zh', vietnamese: 'vi', hindi: 'hi'
+  mandarin: 'zh', vietnamese: 'vi', hindi: 'hi', georgian: 'ka'
 };
 export function detectedLangKey(name) {
   const n = String(name || '').trim().toLowerCase();
