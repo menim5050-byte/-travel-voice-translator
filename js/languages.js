@@ -55,3 +55,49 @@ export const LANGUAGES = {
 };
 
 for (const [k, v] of Object.entries(SAMPLES)) LANGUAGES[k].sample = v;
+
+/* ---------- האם התרגום באמת בשפת היעד ---------- */
+// בכל שפה עם כתב משלה בודקים שרוב האותיות בתרגום בכתב הזה. כך מזהים טקסט שחזר בלי תרגום,
+// או תשובה בשפה אחרת (למשל רוסית במקום גאורגית), ולא מציגים עליהם "✓ אומת".
+const SCRIPT_RE = {
+  latin: /\p{Script=Latin}/u, hebrew: /\p{Script=Hebrew}/u, arabic: /\p{Script=Arabic}/u, thai: /\p{Script=Thai}/u,
+  cyrillic: /\p{Script=Cyrillic}/u, greek: /\p{Script=Greek}/u, devanagari: /\p{Script=Devanagari}/u,
+  hangul: /\p{Script=Hangul}/u, japanese: /[\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Han}]/u,
+  han: /\p{Script=Han}/u, georgian: /\p{Script=Georgian}/u
+};
+const NON_LATIN = { he: 'hebrew', ar: 'arabic', th: 'thai', ru: 'cyrillic', el: 'greek', hi: 'devanagari', ko: 'hangul', ja: 'japanese', zh: 'han', ka: 'georgian' };
+export const scriptOf = k => NON_LATIN[k] || 'latin';
+const lettersOf = s => String(s || '').match(/\p{L}/gu) || [];
+const shareIn = (chars, script) => (chars.length ? chars.filter(c => SCRIPT_RE[script].test(c)).length / chars.length : null);
+const flat = s => String(s || '').trim().toLowerCase().replace(/[\s.!?؟,،。！？"'“”«»]+/g, ' ').trim();
+const wordCount = s => (flat(s) ? flat(s).split(' ').length : 0);
+
+/**
+ * true כשהתרגום כנראה לא בשפת היעד: הטקסט חזר כמו שהוא, או שהוא בכתב של שפה אחרת.
+ * from יכול להיות 'auto'. שמות ומותגים בכתב לטיני (Hilton, Wi-Fi) לא נחשבים שגיאה.
+ */
+export function looksUntranslated(src, out, from, to) {
+  // הבדיקות האוטומטיות מחזירות תרגום מדומה "MM:<המקור>", ולכן מכבות את הבדיקה הזו (חוץ מהבדיקות שלה עצמה)
+  if (globalThis.__tvtSkipScriptCheck === true) return false;
+  if (!Object.prototype.hasOwnProperty.call(LANGUAGES, to) || from === to) return false;
+  const outL = lettersOf(out);
+  if (outL.length < 2) return false; // מספרים, מחירים וסימנים בלבד
+  const tScript = scriptOf(to);
+  const fScript = Object.prototype.hasOwnProperty.call(LANGUAGES, from) ? scriptOf(from) : null;
+  const echo = flat(src) === flat(out);
+  // אותו כתב (למשל אנגלית ורומנית): אפשר לזהות רק משפט שחזר כמו שהוא. שם של מילה או שתיים חוזר בצדק.
+  if (fScript === tScript) return echo && wordCount(src) >= 3;
+  if (echo && fScript === 'latin') return wordCount(src) >= 3; // שם לטיני קצר חוזר בצדק, משפט שלם לא
+  // כשאף אחת מהשפות לא לטינית, אותיות לטיניות בתרגום הן שמות ומותגים, ולא נספרות.
+  // כשאחת מהן לטינית, לא סופרים מילים לטיניות שהועתקו מהמקור (Hotel Gracery, Wi-Fi).
+  const latinNeutral = tScript !== 'latin' && fScript !== 'latin';
+  const srcWords = new Set(flat(src).split(' '));
+  const pool = latinNeutral ? outL.filter(c => !SCRIPT_RE.latin.test(c))
+    : flat(out).split(' ').filter(w => !(srcWords.has(w) && SCRIPT_RE.latin.test(w))).flatMap(lettersOf);
+  if (pool.length >= 2) return shareIn(pool, tScript) < 0.5;
+  if (!latinNeutral) return false;
+  // התרגום כמעט כולו לטיני: תקין אם גם המקור לטיני (שם), חשוד אם המקור בכתב שלו (למשל תשובה באנגלית במקום גאורגית)
+  const srcLatin = shareIn(lettersOf(src), 'latin');
+  if (srcLatin !== null && srcLatin < 0.3) return true;
+  return fScript === null && echo && wordCount(src) >= 3; // טקסט ששותף וחזר כמו שהוא
+}

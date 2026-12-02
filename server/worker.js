@@ -16,7 +16,7 @@ const MAX_CHARS = 5000;
 const LANGS = {
   he: 'he', en: 'en', ro: 'ro', ar: 'ar', th: 'th', ru: 'ru', es: 'es', fr: 'fr', de: 'de', it: 'it',
   pt: 'pt-pt', el: 'el', tr: 'tr', hu: 'hu', cs: 'cs', pl: 'pl', nl: 'nl', ja: 'ja', ko: 'ko', zh: 'zh-Hans',
-  vi: 'vi', hi: 'hi'
+  vi: 'vi', hi: 'hi', ka: 'ka'
 };
 const FROM_AZURE = Object.fromEntries(Object.entries(LANGS).map(([k, v]) => [v.toLowerCase(), k]));
 

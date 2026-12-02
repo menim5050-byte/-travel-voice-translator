@@ -2,6 +2,7 @@
 // בקשה אחת לכל תרגום מחזירה הכל, כדי לחסוך במכסה. המפתח נשמר רק בטלפון (כמו מפתח Groq).
 // כשאין מפתח, או כשהשירות לא זמין, האפליקציה ממשיכה כרגיל (השופט של Groq ותרגום חוזר דרך Google/MyMemory).
 import { ENGLISH_NAME } from './vision.js';
+import { fetchWithTimeout } from './transcribe.js';
 
 export const GEMINI_BASE = 'https://generativelanguage.googleapis.com/v1beta';
 const KEY = 'tvt_gemini_key';
@@ -34,11 +35,10 @@ function httpError(res, raw) {
 
 /** בודק שהמפתח עובד (רשימת מודלים). זורק שגיאה עם הודעה בעברית. */
 export async function testGeminiKey(key) {
-  let res;
-  try { res = await fetch(`${GEMINI_BASE}/models?pageSize=5`, { headers: { 'x-goog-api-key': key }, referrerPolicy: 'no-referrer' }); }
-  catch { const e = new Error('אין חיבור לשירות Gemini (בדוק אינטרנט).'); e.code = 'network'; throw e; }
+  let res, raw;
+  try { ({ res, text: raw } = await fetchWithTimeout(`${GEMINI_BASE}/models?pageSize=5`, { headers: { 'x-goog-api-key': key }, referrerPolicy: 'no-referrer' }, 15000)); }
+  catch (err) { const e = new Error(err.code === 'timeout' ? 'Gemini לא ענה תוך 15 שניות (הרשת חלשה). נסה שוב.' : 'אין חיבור לשירות Gemini (בדוק אינטרנט).'); e.code = 'network'; throw e; }
   if (res.ok) return true;
-  const raw = await res.text().catch(() => '');
   const e = new Error(res.status === 400 || res.status === 401 || res.status === 403
     ? 'מפתח Gemini לא תקין, או שהשירות לא מופעל בפרויקט שלו.'
     : res.status === 429 ? 'המכסה של Gemini מלאה כרגע. נסה שוב בעוד כמה דקות.' : `Gemini החזיר שגיאה ${res.status}.`);
@@ -54,9 +54,10 @@ export async function pickGeminiModels(key = getGeminiKey()) {
   if (modelsCache && Date.now() - modelsCache.at < 6 * 3600e3) return modelsCache.list.filter(m => !gone.has(m));
   let list = [];
   try {
-    const res = await fetch(`${GEMINI_BASE}/models?pageSize=200`, { headers: { 'x-goog-api-key': key }, referrerPolicy: 'no-referrer' });
+    // ברשת תקועה לא מחכים: אחרי 8 שניות ממשיכים לרשימת ברירת המחדל
+    const { res, text } = await fetchWithTimeout(`${GEMINI_BASE}/models?pageSize=200`, { headers: { 'x-goog-api-key': key }, referrerPolicy: 'no-referrer' }, 8000);
     if (res.ok) {
-      const d = await res.json();
+      const d = JSON.parse(text);
       const ids = (d.models || []).filter(m => !m.supportedGenerationMethods || m.supportedGenerationMethods.includes('generateContent'))
         .map(m => String(m.name || '').replace(/^models\//, ''));
       const stable = ids.filter(id => /^gemini-[\d.]+-flash(-lite)?$/.test(id));

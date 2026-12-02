@@ -33,3 +33,39 @@ body.f2f .out-box { min-height: 4.5rem; }
 /* פנים-אל-פנים: כפתור "מי שמדבר" באמצע, בין דובר ב׳ (למעלה) לדובר א׳ (למטה) */
 body.f2f #autoTalkWrap { order: 0; }
 body.f2f #panelA { order: 1; }
+
+/* תרגום שנכשל: אדום ולא בצבע של תרגום שהצליח */
+#outputA.out-failed, #outputB.out-failed { color: rgb(253 164 175); }
+/* משפטים שהוכנו מראש: אחרי ההכנה השורה ירוקה ושקטה */
+#prepareRow.prep-done { border-color: rgb(4 120 87); background-color: rgb(2 44 34); }
+#prepareRow.prep-done #prepareText { color: rgb(167 243 208); }
+#prepareRow.prep-done #prepareBtn { background-color: rgb(30 41 59); }
+
+/* ---------- תיקוני נראות 2.12.2026 ---------- */
+/* שורת הכותרת של דובר: תיבת השפה מתכווצת ולא בולטת מחוץ לכרטיס (טלפון 360px, פנים-אל-פנים) */
+#langA, #langB { min-width: 0; flex: 0 1 auto; max-width: 100%; text-overflow: ellipsis; }
+#titleA, #titleB, #genderBBtn { white-space: nowrap; }
+
+/* אזורי לחיצה של 44 פיקסלים לפחות (ההמלצה לאצבע) */
+#langA, #langB, #phraseActorA, #phraseActorB, #turnStep1Btn, #turnStep2Btn, #switchTurnBtn,
+#closeSettings, #camAltBtn, #lastRecPlay, #speakOutBtnA, #speakOutBtnB, #genderBBtn { min-height: 44px; }
+#closeSettings { min-width: 44px; }
+#listenKeyBtn { min-height: 44px; padding: 0 0.25rem; }
+header label, header button { min-height: 40px; }
+#historyList button { min-height: 44px; min-width: 44px; }
+#camModal details > summary { min-height: 44px; display: flex; align-items: center; }
+
+/* בטלפון (עומד או שוכב), ובמצב פנים-אל-פנים, הכותרת לא נדבקת למעלה ולא גוזלת רבע מהמסך. גוללים למעלה כדי להגיע אליה. */
+@media (max-width: 640px), (max-height: 500px) { header { position: static !important; } }
+body.f2f header { position: static !important; }
+
+/* פנים-אל-פנים: בלי מפתח Groq כפתור "דברו" לא עובד, ולכן לא תופס מקום בין שני הצדדים */
+body.f2f.no-groq #autoTalkWrap { display: none !important; }
+/* פנים-אל-פנים: התרגום שמיועד לבעל הטלפון מופיע ראשון בצד שלו, מעל המיקרופון */
+body.f2f #panelA > :first-child { order: -2; }
+body.f2f #outBoxB { order: -1; }
+/* פנים-אל-פנים: התרגום לדובר ב׳ גדול יותר, כי הוא קורא אותו מרחוק */
+body.f2f #outputA { font-size: 1.5rem; line-height: 2rem; }
+/* שורות הבדיקה של התרגום לדובר ב׳, בצד של בעל הטלפון. מוצגות רק כשיש בהן תוכן. */
+.f2f-info { display: none; }
+body.f2f .f2f-info:has(> p:not(:first-child):not(.hidden)) { display: flex; }

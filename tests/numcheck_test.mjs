@@ -12,4 +12,14 @@ ok('order does not matter', numberMismatch('חדר 12 ו-45 לילות', 'Room 1
 ok('time as two numbers', numberMismatch('בשעה 14:30', 'at 14:30') === null && !!numberMismatch('בשעה 14:30', 'at 13:30'));
 ok('phone number', numberMismatch('התקשר 052-1234567', 'Call 052-1234567') === null);
 ok('extra number in translation flagged', !!numberMismatch('חדר אחד 2', 'one room 2 and 3'));
+ok('decimal point lost is flagged (1.50 -> 150)', !!numberMismatch('המחיר 1.50 יורו', 'The price is 150 euros'));
+ok('decimal comma lost is flagged (2,5 -> 25)', !!numberMismatch('2,5 ק"מ', '25 km'));
+ok('decimal point vs comma is the same value', numberMismatch('1.50 יורו', '1,50 euro') === null && numberMismatch('2.5 ק"מ', '2,5 km') === null);
+ok('trailing zero does not matter', numberMismatch('1.50', '1.5') === null);
+ok('German time 10.30 equals 10:30', numberMismatch('בשעה 10:30', 'um 10.30 Uhr') === null);
+ok('14:00 kept whole and reported as written', (m => m && m.missing.join(',') === '2' && m.source.join(',') === '350,2,14:00')(numberMismatch('350 ₾ ל-2 לילות, check-in ב-14:00', '350 ₾ per night, check-in at 14:00')));
+ok('missing listed in original order', (m => m && m.missing.join(',') === '12,3')(numberMismatch('חדר 12 קומה 3', 'Room on the top floor')));
+ok('room 12 floor 3 swapped is still the same numbers', numberMismatch('חדר 12 קומה 3', 'Room 3, floor 12') === null);
+ok('1,500 baht equals 1500', numberMismatch('1,500 באט', '1500 baht') === null);
+ok('Arabic decimal separator', numberMismatch('2.5 كم', '٢٫٥ كم') === null);
 console.log(`${pass}/${pass + fail} passed. FAILED: ${fail ? '[' + fail + ']' : '[]'}`); process.exit(fail ? 1 : 0);

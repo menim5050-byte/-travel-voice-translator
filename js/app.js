@@ -1,6 +1,6 @@
 import { LANGUAGES } from './languages.js';
 import { PHRASES, CATEGORY_LABELS, HOTEL_TEMPLATE } from './phrasebook.js';
-import { translate, getEmail, setEmail, clearCache, cacheSize, isLang, getServer, setServer, testServer, normalizeServerUrl, lastServerError, groqTranslateOn, setGroqTranslate, translateBatch, probeTranslator, verifyTranslation } from './translate.js';
+import { translate, getEmail, setEmail, clearCache, cacheSize, isLang, getServer, setServer, testServer, normalizeServerUrl, lastServerError, groqTranslateOn, setGroqTranslate, translateBatch, probeTranslator, verifyTranslation, lastGroqTranslateError, offlineMessage, preparePhrases, preparedCount, hasPhrasebook } from './translate.js';
 import { speak, stopSpeaking, listen, listenLoop, unlockAudio, hasVoice, voicesLoaded, speechSupport, isSpeaking } from './speech.js';
 import { panelBStrings, PANEL_B_UI } from './ui-strings.js';
 import { startRecording, recordUtterance, recorderSupported, extFor } from './recorder.js';
@@ -95,12 +95,23 @@ const bStrings = () => (state.faceToFace ? panelBStrings(el.langB.value) : null)
 function loadJSON(key, fallback) {
   try { const v = JSON.parse(localStorage.getItem(key) || 'null'); return v === null ? fallback : v; } catch { return fallback; }
 }
-function saveJSON(key, v) { try { localStorage.setItem(key, JSON.stringify(v)); } catch { /* מלא או חסום */ } }
+let warnedStorage = false;
+function saveJSON(key, v) {
+  try { localStorage.setItem(key, JSON.stringify(v)); }
+  catch {
+    // מלא או חסום. ההיסטוריה וההגדרות לא נשמרות, אבל התרגום ממשיך לעבוד
+    if (!warnedStorage && typeof showBanner === 'function' && el && el.statusBanner) { warnedStorage = true; showBanner('האחסון של הדפדפן מלא, ולכן ההיסטוריה וההגדרות לא נשמרות. אפשר למחוק היסטוריה או "נקה זיכרון תרגומים" בהגדרות.', 'warn'); }
+  }
+}
 
 /* ---------- הודעות (מופיעות בתחתית המסך, תמיד בתוך התצוגה) ---------- */
 let bannerTimer = null;
 let bannerAction = null;
 let bannerIsUpdate = false;
+// עדיפות: הודעה ברקע (הקראה, קולות, מפתח) לא מחליפה הודעה שעדיין על המסך, למשל אזהרת מספרים.
+// 0 = רקע, 1 = רגיל (כל השאר, כולל תגובה ללחיצה של המשתמש).
+let bannerPriority = -1;
+let bannerTag = '';
 const update = { ready: false, dismissed: false, reload: null };
 function placeBanner() {
   // בתוך חלון ההגדרות ההודעה חייבת להיות בתוכו, אחרת היא מוסתרת מאחוריו
@@ -110,6 +121,10 @@ function placeBanner() {
   el.statusBanner.classList.toggle('banner-top', !el.bigTextModal.classList.contains('hidden'));
 }
 function showBanner(message, type, opts = {}) {
+  const priority = opts.priority != null ? opts.priority : 1;
+  if (!el.statusBanner.classList.contains('hidden') && priority < bannerPriority) return false;
+  bannerPriority = priority;
+  bannerTag = opts.tag || '';
   clearTimeout(bannerTimer);
   bannerIsUpdate = !!opts.isUpdate;
   placeBanner();
@@ -123,11 +138,14 @@ function showBanner(message, type, opts = {}) {
   el.bannerActionBtn.classList.toggle('hidden', !bannerAction);
   if (bannerAction) el.bannerActionBtn.textContent = bannerAction.label;
   const sticky = opts.sticky || type === 'error' || bannerAction;
-  if (!sticky) bannerTimer = setTimeout(hideBanner, type === 'warn' ? 9000 : 6000);
+  if (!sticky) bannerTimer = setTimeout(hideBanner, opts.ms || (type === 'warn' ? 9000 : 6000));
+  return true;
 }
 function hideBanner(byUser) {
   clearTimeout(bannerTimer);
   el.statusBanner.classList.add('hidden');
+  bannerPriority = -1;
+  bannerTag = '';
   bannerAction = null;
   if (bannerIsUpdate) { bannerIsUpdate = false; if (byUser) update.dismissed = true; return; }
   // הודעה אחרת החליפה את "גרסה חדשה מוכנה": מחזירים אותה
@@ -179,6 +197,7 @@ function statusText(speaker, key) {
 function setOutputStatus(speaker, key) {
   const o = outputOf(speaker);
   state.outStatus[speaker] = key;
+  o.classList.toggle('out-failed', key === 'failed');
   o.textContent = statusText(speaker, key);
   o.dir = 'auto';
   o.removeAttribute('lang');
@@ -186,6 +205,7 @@ function setOutputStatus(speaker, key) {
 function showResult(speaker, text, langKey) {
   const o = outputOf(speaker);
   state.outStatus[speaker] = null;
+  o.classList.remove('out-failed');
   o.textContent = text;
   o.dir = LANGUAGES[langKey].dir;
   o.lang = LANGUAGES[langKey].speechCode;
@@ -199,7 +219,6 @@ function hideVerify(speaker) {
 
 // מביא את תיבת התרגום לתוך המסך אם היא מחוץ לו (למשל אחרי לחיצה על משפט מהיר)
 function reveal(speaker) {
-  if (state.faceToFace) return;
   const box = boxOf(speaker);
   const r = box.getBoundingClientRect();
   const header = document.querySelector('header');
@@ -222,21 +241,24 @@ function speakText(text, langKey, { auto = false } = {}) {
     showBanner('הדפדפן אינו תומך בהקראה קולית. התרגום מוצג בטקסט.', 'warn');
     return;
   }
-  if (state.activeMic) {
-    if (auto) return;   // לא מקריאים לתוך מיקרופון פתוח. אפשר ללחוץ 🔊 אחר כך.
+  if (state.activeMic || wState.session) {
+    if (auto) return;   // לא מקריאים לתוך מיקרופון או הקלטה פתוחים. אפשר ללחוץ 🔊 אחר כך.
     stopRecognition();
+    stopAutoTalk();     // לחיצה על 🔊 באמצע "דברו": עוצרים את ההאזנה, אחרת ההקראה תוקלט
   }
   if (voicesLoaded() && !hasVoice(langKey) && !warnedVoice.has(langKey)) {
     warnedVoice.add(langKey);
-    showBanner(`לא נמצא במכשיר קול ל${LANGUAGES[langKey].nameHe}. ${missingVoiceTip(langKey)}`, 'warn');
+    showBanner(`לא נמצא במכשיר קול ל${LANGUAGES[langKey].nameHe}. ${missingVoiceTip(langKey)}`, 'warn', { priority: 0, tag: 'voice' });
   }
+  // הקראה אוטומטית בשפה שאין לה קול (גאורגית) הייתה מקריאה בקול באנגלית או שותקת: מדלגים, והטקסט על המסך
+  if (auto && NO_GOOGLE_VOICE.has(langKey) && voicesLoaded() && !hasVoice(langKey)) return;
   speak(text, langKey, {
-    onError: e => showBanner(`ההקראה הקולית נחסמה או שאין קול מותקן עבור ${LANGUAGES[langKey].nameHe} (${e}). בדוק שהצליל פועל.`, 'warn')
+    onError: e => showBanner(`ההקראה הקולית נחסמה או שאין קול מותקן עבור ${LANGUAGES[langKey].nameHe} (${e}). בדוק שהצליל פועל.`, 'warn', { priority: 0, tag: 'voice' })
   });
 }
 
 /* ---------- היסטוריה ומועדפים ---------- */
-const SRC_LABEL = { azure: '', groq: '', phrasebook: 'שיחון', cache: 'זיכרון', mymemory: '', google: 'גיבוי Google', lingva: 'גיבוי', same: '', favorite: 'מועדף', listen: '', camera: '' };
+const SRC_LABEL = { azure: '', groq: '', phrasebook: 'שיחון', prepared: 'הוכן מראש', cache: 'זיכרון', mymemory: '', google: 'גיבוי Google', lingva: 'גיבוי', same: '', favorite: 'מועדף', listen: '', camera: '' };
 const AUTO_LANG = { nameHe: 'זוהתה אוטומטית', native: '', dir: 'auto', speechCode: '' };
 
 /* זכר ונקבה בתרגום (דובר א׳ = בעל הטלפון, דובר ב׳ = הצד השני) */
@@ -403,21 +425,37 @@ function beginRequest(speaker) {
 }
 function cancelRequest(speaker) {
   ++state.reqId[speaker];
+  hideBack(speaker); // שורות "בודק אמינות" ו"בדוק משמעות" של הבקשה שבוטלה לא נשארות תקועות
   if (state.pending[speaker]) { state.pending[speaker] = false; setOutputStatus(speaker, 'waiting'); }
 }
 
-function finishResult(speaker, srcText, rememberLang, out, to, source, historyLang, forceSpeak) {
+function finishResult(speaker, srcText, rememberLang, out, to, source, historyLang, forceSpeak, extra = {}) {
   showResult(speaker, out, to);
+  if (extra.untranslated) {
+    // כל המנועים החזירו טקסט שלא בשפת היעד: לא מקריאים, לא שומרים כתרגום, ומזהירים בבירור
+    paintVerify(speaker, 'warn', `⚠ כנראה לא תורגם ל${LANGUAGES[to].nameHe}: חזר הטקסט המקורי או שפה אחרת. אל תציג את זה לדובר. נסה שוב או נסח אחרת.`);
+    return;
+  }
   rememberResult(speaker, srcText, rememberLang, out, to);
   addHistoryEntry(speaker, historyLang, to, srcText, out, source);
   if (forceSpeak || el.autoSpeakToggle.checked) speakText(out, to, { auto: !forceSpeak });
-  runVerify(speaker, srcText, historyLang, out, to, source, state.reqId[speaker]);
+  runVerify(speaker, srcText, historyLang, out, to, extra.origin || source, state.reqId[speaker]);
   // מחיר, שעה או טלפון שהשתנו בתרגום הם הטעות היקרה ביותר, ולכן מתריעים (המספרים מבודדים כדי שלא יתהפכו ב-RTL)
   const mm = numberMismatch(srcText, out);
   if (mm) {
-    const f = a => a.map(n => `\u2066${n}\u2069`).join(' ');
-    showBanner(`⚠ בדוק מספרים: במקור ${f(mm.source)}, בתרגום ${mm.translated.length ? f(mm.translated) : 'אין ספרות'}. אם מדובר במחיר או בשעה, אמת אותם.`, 'warn');
+    const f = a => a.map(n => `\u2066${n}\u2069`).join(', ');
+    const parts = [];
+    if (mm.missing.length) parts.push(`${f(mm.missing)} מהמקור לא מופיע בתרגום`);
+    if (mm.extra.length) parts.push(`בתרגום מופיע ${f(mm.extra)}`);
+    showBanner(`⚠ בדוק מספרים: ${parts.join('; ')}. אם מדובר במחיר, בשעה או בטלפון, אמת אותם.`, 'warn', { ms: 15000 });
   }
+}
+
+let warnedGroqKey = false;
+function warnGroqKeyOnce() {
+  if (warnedGroqKey || !/מפתח Groq לא תקין/.test(lastGroqTranslateError || '')) return;
+  // עדיפות נמוכה: לא מסתירה אזהרת מספרים. אם לא הוצגה, תוצג בתרגום הבא.
+  if (showBanner('מפתח Groq לא תקין או שבוטל, ולכן התרגום עובר למנועי גיבוי באיכות נמוכה יותר. בדוק את המפתח בהגדרות.', 'warn', { priority: 0 })) warnedGroqKey = true;
 }
 
 /* ---------- אימות אמינות: תרגום חוזר במנוע אחר, ותווית על מנוע גיבוי ---------- */
@@ -425,12 +463,17 @@ const FALLBACK_ENGINE = { mymemory: 'MyMemory', google: 'Google', lingva: 'Lingv
 const NO_VERIFY_SOURCES = new Set(['phrasebook', 'same', 'none']);
 const verifyWanted = (to, from) => isLang(to) && isLang(from) && to !== 'he' && to !== 'en' && to !== from;
 
-function paintVerify(speaker, tone, text, back, backLang, alt, altLang) {
+function paintVerify(speaker, tone, text, back, backLang, alt, altLang, badge) {
   const v = verifyOf(speaker);
   const cls = { ok: 'text-emerald-400', warn: 'text-amber-300', info: 'text-slate-400' }[tone] || 'text-slate-400';
-  v.className = `text-xs leading-relaxed ${cls}`;
+  v.className = 'text-xs leading-relaxed';
   v.dir = 'rtl';
-  v.textContent = text;
+  v.textContent = '';
+  if (badge) { const b = document.createElement('div'); b.className = 'text-amber-300'; b.textContent = badge.trim(); v.appendChild(b); }
+  const st = document.createElement('span');
+  st.className = cls;
+  st.textContent = text;
+  v.appendChild(st);
   if (back) {
     const lab = document.createElement('span');
     lab.textContent = ` בחזרה ל${LANGUAGES[backLang].nameHe}: `;
@@ -466,28 +509,29 @@ async function runVerify(speaker, srcText, from, out, to, source, myReq) {
   const badge = fb ? `⚠ תורגם במנוע גיבוי (${'\u2066' + fb + '\u2069'}), איכות נמוכה יותר. ` : '';
   const wantVerify = verifyWanted(to, from) && !NO_VERIFY_SOURCES.has(source);
   const wantPron = isLang(from) && from !== to && PRON_LANGS.has(to) && source !== 'none' && geminiReady();
-  if (!wantVerify && !wantPron) { if (badge) paintVerify(speaker, 'warn', badge.trim()); return; }
-  if (wantVerify) paintVerify(speaker, fb ? 'warn' : 'info', badge + 'בודק אמינות...');
-  else if (badge) paintVerify(speaker, 'warn', badge.trim());
+  if (!wantVerify && !wantPron) { if (badge) paintVerify(speaker, 'warn', '', '', '', '', '', badge); return; }
+  if (wantVerify) paintVerify(speaker, 'info', 'בודק אמינות...', '', '', '', '', badge);
+  else if (badge) paintVerify(speaker, 'warn', '', '', '', '', '', badge);
   // קודם Gemini (בקשה אחת: בדיקה, תרגום חלופי והגייה). אם אין מפתח או שנכשל, השופט הרגיל.
   let g = null;
   if (geminiReady()) { try { g = await geminiReview(srcText, from, out, to, { verify: wantVerify, pron: wantPron }); } catch { g = null; } }
   if (myReq !== state.reqId[speaker]) return;
   if (g && wantPron && (g.he || g.roman)) paintPron(speaker, g.he, g.roman);
   if (!wantVerify) return;
-  if (g && g.verdict === 'same') { paintVerify(speaker, 'ok', badge + '✓ אומת ב-Gemini.', g.back, from); return; }
+  if (g && g.verdict === 'same') { paintVerify(speaker, 'ok', '✓ אומת ב-Gemini.', g.back, from, '', '', badge); return; }
   if (g && g.verdict === 'different') {
-    paintVerify(speaker, 'warn', badge + '⚠ ייתכן שהמשמעות השתנתה' + (g.note ? ` (${g.note})` : '') + '. כדאי לנסח מחדש בקצרה.', g.back, from, g.alt, to);
+    paintVerify(speaker, 'warn', '⚠ ייתכן שהמשמעות השתנתה' + (g.note ? ` (${g.note})` : '') + '. כדאי לנסח מחדש בקצרה.', g.back, from, g.alt, to, badge);
     return;
   }
   try {
     const r = await verifyTranslation(srcText, from, out, to);
     if (myReq !== state.reqId[speaker]) return;
-    if (r.status === 'ok') paintVerify(speaker, 'ok', badge + '✓ אומת במנוע נוסף.', r.back, from);
-    else if (r.status === 'warn') paintVerify(speaker, 'warn', badge + '⚠ ייתכן שהמשמעות השתנתה' + (r.note ? ` (${r.note})` : '') + '. כדאי לנסח מחדש בקצרה.', r.back, from);
-    else paintVerify(speaker, fb ? 'warn' : 'info', badge + 'לא הצלחתי לאמת כרגע.', r.back, from);
+    if (r.status === 'ok') paintVerify(speaker, 'ok', '✓ אומת במנוע נוסף.', r.back, from, '', '', badge);
+    else if (r.untranslated) paintVerify(speaker, 'warn', `⚠ כנראה לא תורגם ל${LANGUAGES[to].nameHe}. אל תציג את זה לדובר. נסה שוב או נסח אחרת.`, '', '', '', '', badge);
+    else if (r.status === 'warn') paintVerify(speaker, 'warn', '⚠ ייתכן שהמשמעות השתנתה' + (r.note ? ` (${r.note})` : '') + '. כדאי לנסח מחדש בקצרה.', r.back, from, '', '', badge);
+    else paintVerify(speaker, 'info', 'לא הצלחתי לאמת כרגע.', r.back, from, '', '', badge);
   } catch {
-    if (myReq === state.reqId[speaker]) paintVerify(speaker, fb ? 'warn' : 'info', badge + 'לא הצלחתי לאמת כרגע.');
+    if (myReq === state.reqId[speaker]) paintVerify(speaker, 'info', 'לא הצלחתי לאמת כרגע.', '', '', '', '', badge);
   }
 }
 
@@ -500,7 +544,8 @@ async function runTranslation(speaker, text, from, to, { forceSpeak = false, rem
     const r = await translate(text, from, to, { onBackup: () => { if (current()) setOutputStatus(speaker, 'backup'); }, ...translateOpts(speaker) });
     if (!current()) return;
     state.pending[speaker] = false;
-    finishResult(speaker, text, rememberLang, r.text, to, r.source, from, forceSpeak);
+    finishResult(speaker, text, rememberLang, r.text, to, r.source, from, forceSpeak, { untranslated: !!r.untranslated, origin: r.origin });
+    warnGroqKeyOnce();
   } catch (err) {
     if (!current()) return;
     state.pending[speaker] = false;
@@ -522,7 +567,7 @@ async function handleTranslate(speaker, textOverride, forceSpeak) {
   // אותו משפט בדיוק שכבר תורגם: לא פונים שוב לרשת, רק מציגים ומקריאים
   if (state.lastSourceText[speaker] === text && state.lastSourceLang[speaker] === sourceLang &&
       state.lastTargetLang[speaker] === targetLang && state.lastTranslated[speaker]) {
-    ++state.reqId[speaker];
+    // לא מקדמים את מספר הבקשה: האימות של המשפט הזה עדיין רץ, וצריך להגיע למסך
     state.pending[speaker] = false;
     showResult(speaker, state.lastTranslated[speaker], targetLang);
     if (forceSpeak || el.autoSpeakToggle.checked) speakText(state.lastTranslated[speaker], targetLang, { auto: !forceSpeak });
@@ -578,7 +623,7 @@ function micText(speaker, key) {
 
 function resetMicButton(speaker) {
   const btn = speaker === 'A' ? el.micBtnA : el.micBtnB;
-  const idle = speaker === 'A' ? ['bg-sky-600', 'hover:bg-sky-500'] : ['bg-emerald-600', 'hover:bg-emerald-500'];
+  const idle = speaker === 'A' ? ['bg-sky-700', 'hover:bg-sky-600'] : ['bg-emerald-700', 'hover:bg-emerald-600'];
   btn.classList.remove('mic-listening', 'bg-rose-600', 'hover:bg-rose-500');
   btn.classList.add(...idle);
   (speaker === 'A' ? el.micLabelA : el.micLabelB).textContent = micText(speaker, 'tap');
@@ -598,8 +643,9 @@ function toggleMic(speaker) {
   unlockAudio(); // חייב להיקרא מתוך לחיצה, אחרת נייד יחסום את ההקראה
   stopSpeaking();
   keepScreenOn();
-  if (wState.engine === 'whisper') { toggleWhisperMic(speaker); return; }
-  if (!speechSupport.stt) { showBanner(MIC_ERRORS.unsupported, 'warn'); return; }
+  if (useWhisperFor(langOf(speaker))) { toggleWhisperMic(speaker); return; }
+  if (!speechSupport.stt) { showBanner(MIC_ERRORS.unsupported + ' עם מפתח Groq בהגדרות אפשר לדבר דרך Whisper.', 'warn'); return; }
+  stopAutoTalk();
   if (state.activeMic === speaker) { stopRecognition(); return; }
   stopRecognition();
 
@@ -618,7 +664,7 @@ function toggleMic(speaker) {
   const handle = listen(langKey, {
     onStart: () => {
       if (!current()) return;
-      micBtn.classList.remove('bg-sky-600', 'hover:bg-sky-500', 'bg-emerald-600', 'hover:bg-emerald-500');
+      micBtn.classList.remove('bg-sky-700', 'hover:bg-sky-600', 'bg-emerald-700', 'hover:bg-emerald-600');
       micBtn.classList.add('mic-listening', 'bg-rose-600', 'hover:bg-rose-500');
       micLabel.textContent = micText(speaker, 'listening');
       interimEl.textContent = micText(speaker, 'hearing');
@@ -631,7 +677,15 @@ function toggleMic(speaker) {
     onError: code => {
       if (!current()) return;
       interimEl.textContent = '';
-      if (code !== 'aborted') showBanner(MIC_ERRORS[code] || `שגיאת זיהוי דיבור: ${code}. ניתן להשתמש בהקלדה כחלופה.`, code === 'no-speech' ? 'warn' : 'error');
+      if (code === 'aborted') return;
+      // הזיהוי של הדפדפן לא עובד כאן, אבל יש מפתח Groq ואינטרנט: עוברים ל-Whisper
+      const online = typeof navigator === 'undefined' || navigator.onLine !== false;
+      if (getGroqKey() && online && (code === 'network' || code === 'service-not-allowed' || code === 'language-not-supported')) {
+        if (code === 'language-not-supported') sttFallback.langs.add(langKey); else sttFallback.all = true;
+        showBanner(`זיהוי הדיבור של הדפדפן לא עובד כאן${code === 'language-not-supported' ? ` ב${LANGUAGES[langKey].nameHe}` : ''}. עברתי ל-Whisper (דרך Groq). לחץ שוב על המיקרופון.`, 'warn');
+        return;
+      }
+      showBanner(MIC_ERRORS[code] || `שגיאת זיהוי דיבור: ${code}. ניתן להשתמש בהקלדה כחלופה.`, code === 'no-speech' ? 'warn' : 'error');
     },
     onEnd: captured => {
       // רק הסשן הנוכחי מאפס את הכפתורים. סשן ישן שמסתיים באיחור לא עוצר את החדש.
@@ -653,15 +707,22 @@ function toggleMic(speaker) {
 const wState = {
   engine: loadJSON('tvt_stt_engine', 'phone') === 'whisper' ? 'whisper' : 'phone',
   session: null,          // ההקלטה הנוכחית: { speaker, auto, stop() }
-  auto: { on: false }
+  micRun: 0,              // עולה בכל לחיצה על מיקרופון Whisper. תוצאה של הקלטה קודמת לא נוגעת בכפתור של החדשה.
+  auto: { on: false, run: 0 }
 };
+// זיהוי הדיבור של הדפדפן לא קיים או לא עובד (למשל ב-Brave): עם מפתח Groq עוברים ל-Whisper לבד, עד סוף השימוש
+const sttFallback = { all: false, langs: new Set() };
+function useWhisperFor(langKey) {
+  if (wState.engine === 'whisper') return true;
+  return !!getGroqKey() && (!speechSupport.stt || sttFallback.all || sttFallback.langs.has(langKey));
+}
 const aEl = { btn: $('autoTalkBtn'), label: $('autoTalkLabel'), loop: $('autoTalkLoop'), status: $('autoTalkStatus'), wrap: $('autoTalkWrap') };
 
 function setMicBusyUi(speaker, mode) {
   const btn = speaker === 'A' ? el.micBtnA : el.micBtnB;
   const label = speaker === 'A' ? el.micLabelA : el.micLabelB;
   if (mode === 'rec') {
-    btn.classList.remove('bg-sky-600', 'hover:bg-sky-500', 'bg-emerald-600', 'hover:bg-emerald-500');
+    btn.classList.remove('bg-sky-700', 'hover:bg-sky-600', 'bg-emerald-700', 'hover:bg-emerald-600');
     btn.classList.add('mic-listening', 'bg-rose-600', 'hover:bg-rose-500');
     label.textContent = micText(speaker, 'listening');
   } else resetMicButton(speaker);
@@ -711,12 +772,15 @@ lrEl.play.addEventListener('click', () => {
 });
 
 // הקשר ל-Whisper: שם המלון ועד 2 משפטים אחרונים מהשיחה (15 דקות). עוזר לשמות ולמונחים נדירים. הניסוי הזה עוד לא נבדק בשטח.
-function whisperPrompt() {
+// Whisper נוטה להעתיק את השפה של ההקשר, ולכן רק משפטים באותה שפה (המקור או התרגום שלהם), ובזיהוי אוטומטי רק המלון.
+function whisperPrompt(lang) {
   const now = Date.now();
+  const hotel = el.hotelInput.value.trim().slice(0, 80);
+  if (!isLang(lang)) return hotel;
   const recent = state.history
     .filter(h => h && (h.speaker === 'A' || h.speaker === 'B') && h.source !== 'listen' && h.source !== 'camera' && now - h.ts < 15 * 60000)
-    .slice(0, 2).reverse().map(h => String(h.originalText || '').slice(0, 120));
-  const hotel = el.hotelInput.value.trim().slice(0, 80);
+    .map(h => (h.sourceLang === lang ? h.originalText : h.targetLang === lang ? h.translatedText : ''))
+    .filter(Boolean).slice(0, 2).reverse().map(t => String(t).slice(0, 120));
   return [hotel, ...recent].filter(Boolean).join('. ');
 }
 
@@ -749,18 +813,35 @@ async function whisperUtterance({ speaker, auto, onState }) {
     return { text: '', langKey: null, empty: true };
   }
   if (onState) onState('transcribing');
+  const asked = auto ? 'auto' : langOf(speaker);
   try {
-    const asked = auto ? 'auto' : langOf(speaker);
-    const r = await transcribe(res.blob, { langKey: asked, filename: `speech.${extFor(res.blob.type)}`, models: CONVERSATION_MODELS, filterDubious: true, prompt: whisperPrompt() });
-    const text = String(r.text || '').trim();
-    setLastRecording({ blob: res.blob, peak, ms: res.ms, asked, model: r.model, detected: r.detectedName, dropped: r.dropped, text, confidence: r.confidence });
-    if (onState) onState(text ? 'done' : 'empty');
-    return { text, langKey: r.langKey, confidence: r.confidence };
+    const r = await transcribeTake({ blob: res.blob, asked, peak, ms: res.ms });
+    if (onState) onState(r.text ? 'done' : 'empty');
+    return r;
   } catch (e) {
     if (onState) onState('error');
-    showBanner(e.message || 'התמלול נכשל.', 'error');
-    return null;
+    setLastRecording({ blob: res.blob, peak, ms: res.ms, asked, model: '', detected: '', dropped: 0, text: '', confidence: null });
+    return { failed: true, error: e, take: { blob: res.blob, asked, peak, ms: res.ms }, text: '' };
   }
+}
+async function transcribeTake(take) {
+  const r = await transcribe(take.blob, { langKey: take.asked, filename: `speech.${extFor(take.blob.type)}`, models: CONVERSATION_MODELS, filterDubious: true, prompt: whisperPrompt(take.asked) });
+  const text = String(r.text || '').trim();
+  setLastRecording({ blob: take.blob, peak: take.peak, ms: take.ms, asked: take.asked, model: r.model, detected: r.detectedName, dropped: r.dropped, text, confidence: r.confidence });
+  return { text, langKey: r.langKey, confidence: r.confidence };
+}
+// ההקלטה נשמרה בטלפון: כפתור "נסה שוב" שולח אותה שוב, בלי לדבר שוב
+function offerRetry(failed, onText) {
+  const msg = (failed.error && failed.error.message) || 'התמלול נכשל. ההקלטה שמורה, אפשר לנסות שוב.';
+  showBanner(msg, 'error', { action: { label: 'נסה שוב', fn: async () => {
+    showBanner('שולח שוב את ההקלטה...', 'info', { sticky: true });
+    try {
+      const r = await transcribeTake(failed.take);
+      if (!r.text) { showBanner('לא זוהה דיבור בהקלטה.', 'warn'); return; }
+      hideBanner();
+      await onText(r);
+    } catch (e) { offerRetry({ ...failed, error: e }, onText); }
+  } } });
 }
 
 // זיהוי דיבור לא בטוח בשפה שהמשתמש לא קורא (רומנית, תאית, ערבית): מזהירים לפני שמתרגמים על בסיס טקסט שאולי שגוי.
@@ -792,24 +873,32 @@ async function toggleWhisperMic(speaker) {
   }
   stopAutoTalk();
   warnWeakWhisper([langOf(speaker)]);
+  const run = ++wState.micRun;
   state.activeMic = speaker;
   const interimEl = speaker === 'A' ? el.interimA : el.interimB;
-  const inputEl = speaker === 'A' ? el.inputA : el.inputB;
   const r = await whisperUtterance({
     speaker, auto: false,
     onState: st => {
+      if (run !== wState.micRun) return; // כבר התחילה הקלטה חדשה: הכפתור שלה
       if (st === 'rec') { setMicBusyUi(speaker, 'rec'); interimEl.textContent = '🎙️ ' + micText(speaker, 'hearing'); }
       else if (st === 'transcribing') { setMicBusyUi(speaker, 'idle'); interimEl.textContent = 'מתמלל...'; }
       else if (st === 'empty') { setMicBusyUi(speaker, 'idle'); interimEl.textContent = 'לא זוהה דיבור. נסה שוב, קרוב יותר לטלפון.'; }
       else { setMicBusyUi(speaker, 'idle'); if (st !== 'done') interimEl.textContent = ''; }
     }
   });
-  if (state.activeMic === speaker) state.activeMic = null;
+  if (run === wState.micRun && state.activeMic === speaker) state.activeMic = null;
+  if (r && r.failed) { offerRetry(r, t => useWhisperText(speaker, t, run)); return; }
   if (!r || !r.text) return;
+  await useWhisperText(speaker, r, run);
+}
+async function useWhisperText(speaker, r, run) {
+  const interimEl = speaker === 'A' ? el.interimA : el.interimB;
+  const inputEl = speaker === 'A' ? el.inputA : el.inputB;
+  const latest = run === wState.micRun && !wState.session; // אין הקלטה חדשה שמשתמשת בשורת המצב
   warnLowConfidence(r.confidence, r.langKey || langOf(speaker));
   inputEl.value = r.text;
-  if (el.autoTranslateOnStop.checked) { interimEl.textContent = ''; handleTranslate(speaker, r.text); }
-  else interimEl.textContent = micText(speaker, 'captured');
+  if (el.autoTranslateOnStop.checked) { if (latest) interimEl.textContent = ''; await handleTranslate(speaker, r.text); }
+  else if (latest) interimEl.textContent = micText(speaker, 'captured');
 }
 
 /* "דברו – האפליקציה תזהה מי מדבר" */
@@ -833,7 +922,7 @@ async function waitSpeechToEnd(maxMs = 30000) {
 async function autoTalkLoop() {
   if (wState.auto.on) { stopAutoTalk(); return; }
   if (!getGroqKey()) {
-    aEl.status.textContent = 'צריך מפתח Groq: הגדרות ← "מפתח Groq להקלטה שקטה ולצילום".';
+    aEl.status.textContent = 'צריך מפתח Groq: הגדרות ← "מפתח Groq להקלטה שקטה, לצילום ולתרגום".';
     showBanner('לזיהוי אוטומטי של הדובר צריך מפתח Groq בהגדרות.', 'warn');
     return;
   }
@@ -842,13 +931,16 @@ async function autoTalkLoop() {
   if (state.activeMic) stopRecognition();
   if (wState.session) wState.session.stop();
   warnWeakWhisper([el.langA.value, el.langB.value]);
+  const run = ++wState.auto.run;
   wState.auto.on = true;
   keepScreenOn();
   let empties = 0;
-  while (wState.auto.on) {
+  const live = () => wState.auto.on && wState.auto.run === run;
+  while (live()) {
     const r = await whisperUtterance({
       auto: true,
       onState: st => {
+        if (wState.auto.run !== run) return; // לולאה חדשה כבר רצה: המסך שלה
         if (st === 'rec') setAutoTalkUi('rec', `מאזין... דברו ב${LANGUAGES[el.langA.value].nameHe} או ב${LANGUAGES[el.langB.value].nameHe}.`);
         else if (st === 'speech') setAutoTalkUi('speech');
         else if (st === 'transcribing') setAutoTalkUi('transcribing', 'מתמלל ומזהה שפה...');
@@ -856,28 +948,36 @@ async function autoTalkLoop() {
         else setAutoTalkUi('idle');
       }
     });
+    if (wState.auto.run !== run) {
+      // בזמן התמלול לחצו עצור והפעל מחדש: המשפט שנאמר מתורגם, אבל הלולאה הזו לא ממשיכה (ההקראה חסומה כי יש הקלטה פתוחה)
+      if (r && r.text) await translateAutoText(r);
+      return;
+    }
     if (!r) break;                                   // שגיאה: עוצרים
+    if (r.failed) { offerRetry(r, translateAutoText); break; }
     if (r.empty || !r.text) {
       if (!aEl.loop.checked || ++empties >= 3) break; // במצב רציף: אחרי 3 פעמים בלי דיבור עוצרים
       continue;
     }
     empties = 0;
-    const d = decideSpeaker(r.text, r.langKey);
-    warnLowConfidence(r.confidence, isLang(d.from) ? d.from : r.langKey);
-    const who = d.speaker === 'A' ? 'דובר א׳' : 'דובר ב׳';
-    const langName = isLang(d.from) ? LANGUAGES[d.from].nameHe : 'שפה שזוהתה אוטומטית';
-    aEl.status.textContent = `זוהה: ${langName} ← ${who}`;
-    setActiveTurn(d.speaker);
-    const inputEl = d.speaker === 'A' ? el.inputA : el.inputB;
-    inputEl.value = r.text;
-    const target = langOf(other(d.speaker));
-    if (d.from === langOf(d.speaker)) await handleTranslate(d.speaker, r.text);
-    else await runTranslation(d.speaker, r.text, d.from, d.speaker === 'B' ? el.langA.value : target);
-    if (!wState.auto.on || !aEl.loop.checked) break;
+    await translateAutoText(r);
+    if (!live() || !aEl.loop.checked) break;
     await waitSpeechToEnd();
   }
-  wState.auto.on = false;
-  setAutoTalkUi('idle');
+  if (wState.auto.run === run) { wState.auto.on = false; setAutoTalkUi('idle'); }
+}
+async function translateAutoText(r) {
+  const d = decideSpeaker(r.text, r.langKey);
+  warnLowConfidence(r.confidence, isLang(d.from) ? d.from : r.langKey);
+  const who = d.speaker === 'A' ? 'דובר א׳' : 'דובר ב׳';
+  const langName = isLang(d.from) ? LANGUAGES[d.from].nameHe : 'שפה שזוהתה אוטומטית';
+  aEl.status.textContent = `זוהה: ${langName} ← ${who}`;
+  setActiveTurn(d.speaker);
+  const inputEl = d.speaker === 'A' ? el.inputA : el.inputB;
+  inputEl.value = r.text;
+  const target = langOf(other(d.speaker));
+  if (d.from === langOf(d.speaker)) await handleTranslate(d.speaker, r.text);
+  else await runTranslation(d.speaker, r.text, d.from, d.speaker === 'B' ? el.langA.value : target);
 }
 aEl.btn.addEventListener('click', autoTalkLoop);
 aEl.loop.checked = loadJSON('tvt_autotalk_loop', false) === true;
@@ -987,10 +1087,53 @@ async function useFavorite(f) {
 function phraseButton(p) {
   const btn = document.createElement('button');
   btn.type = 'button';
-  btn.className = 'text-xs sm:text-sm px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 transition';
+  btn.className = 'text-sm px-3 py-2 min-h-[44px] rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 transition';
   btn.textContent = p.label || p.he;
   btn.addEventListener('click', () => usePhrase(p));
   return btn;
+}
+
+// שפת המקור של המשפטים: שפת דובר א׳ אם יש לה נוסח בשיחון, אחרת אנגלית (כמו בלחיצה על משפט)
+const phraseSourceLang = a => (PHRASES.some(p => p[a]) ? a : 'en');
+const prep = { running: false };
+function renderPrepareRow() {
+  const row = $('prepareRow');
+  if (!row || prep.running) return;
+  const a = el.langA.value, b = el.langB.value, from = phraseSourceLang(a);
+  if (a === b || from === b || hasPhrasebook(from, b)) { row.classList.add('hidden'); return; }
+  const total = new Set(PHRASES.map(p => p[from]).filter(Boolean)).size;
+  const n = preparedCount(from, b);
+  const name = LANGUAGES[b].nameHe;
+  const done = n >= total;
+  row.classList.remove('hidden');
+  row.classList.toggle('prep-done', done);
+  $('prepareText').textContent = done
+    ? `✓ ${n} משפטים מוכנים ב${name}, גם בלי אינטרנט.`
+    : `ל${name} אין שיחון מובנה, ובלי אינטרנט המשפטים המהירים לא יעבדו${n ? ` (מוכנים ${n} מתוך ${total})` : ''}. כדאי להכין אותם עכשיו, כשיש אינטרנט.`;
+  $('prepareBtn').textContent = done ? '↻ הכן מחדש' : '📥 הכן לשימוש בלי אינטרנט';
+}
+async function runPrepare() {
+  if (prep.running) return;
+  if (navigator.onLine === false) { showBanner('צריך אינטרנט כדי להכין את המשפטים.', 'warn'); return; }
+  const a = el.langA.value, b = el.langB.value, from = phraseSourceLang(a), name = LANGUAGES[b].nameHe;
+  prep.running = true;
+  const btn = $('prepareBtn');
+  btn.disabled = true;
+  keepScreenOn();
+  let r = { saved: 0, failed: 0 };
+  try {
+    r = await preparePhrases(from, b, {
+      options: { gender: translateOpts('A').gender },
+      onProgress: (d, t) => { $('prepareText').textContent = `מכין משפטים ב${name}... ${d} מתוך ${t}`; }
+    });
+  } finally {
+    prep.running = false;
+    btn.disabled = false;
+    renderPrepareRow();
+  }
+  showBanner(r.saved
+    ? `הוכנו ${r.saved} משפטים ב${name}. הם יעבדו גם בלי אינטרנט.${r.failed ? ` ${r.failed} לא הצליחו, אפשר ללחוץ שוב.` : ''}`
+    : 'לא הצלחתי להכין משפטים כרגע. בדוק אינטרנט ונסה שוב.', r.saved ? 'info' : 'warn');
 }
 
 function renderQuickPhrases() {
@@ -1050,6 +1193,8 @@ function onLanguagesChanged() {
   updateDirectionsAndTags();
   applyPanelBLocale();
   savePrefs();
+  if (bannerTag === 'voice') hideBanner(); // אזהרת קול של השפה הקודמת
+  renderPrepareRow();
 }
 
 /* ---------- תור, פנים-אל-פנים, הגדלה ---------- */
@@ -1059,19 +1204,19 @@ function setActiveTurn(turn) {
 
   el.panelA.className = isA
     ? 'bg-slate-900 border-2 border-sky-500/80 rounded-2xl p-4 sm:p-5 flex flex-col gap-3.5 shadow-lg transition'
-    : 'bg-slate-900 border border-slate-800 opacity-85 rounded-2xl p-4 sm:p-5 flex flex-col gap-3.5 shadow-lg transition';
+    : 'bg-slate-900 border border-slate-800 rounded-2xl p-4 sm:p-5 flex flex-col gap-3.5 shadow-lg transition';
 
   el.panelB.className = (!isA
     ? 'bg-slate-900 border-2 border-emerald-500/80 rounded-2xl p-4 sm:p-5 flex flex-col gap-3.5 shadow-lg transition-flip transition'
-    : 'bg-slate-900 border border-slate-800 opacity-85 rounded-2xl p-4 sm:p-5 flex flex-col gap-3.5 shadow-lg transition-flip transition')
+    : 'bg-slate-900 border border-slate-800 rounded-2xl p-4 sm:p-5 flex flex-col gap-3.5 shadow-lg transition-flip transition')
     + (state.faceToFace ? ' face-to-face-flip' : '');
 
   el.turnStep1Btn.className = isA
-    ? 'px-3.5 py-2 rounded-xl text-xs sm:text-sm font-semibold bg-sky-600 text-white shadow transition'
+    ? 'px-3.5 py-2 rounded-xl text-xs sm:text-sm font-semibold bg-sky-700 text-white shadow transition'
     : 'px-3.5 py-2 rounded-xl text-xs sm:text-sm font-semibold bg-slate-800 text-slate-300 hover:bg-slate-700 transition';
 
   el.turnStep2Btn.className = !isA
-    ? 'px-3.5 py-2 rounded-xl text-xs sm:text-sm font-semibold bg-emerald-600 text-white shadow transition'
+    ? 'px-3.5 py-2 rounded-xl text-xs sm:text-sm font-semibold bg-emerald-700 text-white shadow transition'
     : 'px-3.5 py-2 rounded-xl text-xs sm:text-sm font-semibold bg-slate-800 text-slate-300 hover:bg-slate-700 transition';
 }
 
@@ -1101,6 +1246,13 @@ function applyFaceToFace() {
   // כל אחד רואה בצד שלו את התרגום שמיועד לו
   if (on) { el.panelA.appendChild(el.outBoxB); el.panelB.appendChild(el.outBoxA); }
   else { el.panelA.appendChild(el.outBoxA); el.panelB.appendChild(el.outBoxB); }
+  // בדיקת המשמעות, התרגום החוזר וההגייה של מה שהוצג לדובר ב׳ הם בעברית ובשביל בעל הטלפון:
+  // במצב פנים-אל-פנים הם עוברים לצד שלו (ולא מוצגים הפוכים מעל הטקסט של הזר)
+  const info = $('f2fInfoA');
+  for (const node of [el.backA, el.verifyA, el.pronA]) {
+    if (on) info.appendChild(node);
+    else el.outBoxA.insertBefore(node, el.outBoxA.querySelector('.f2f-hide'));
+  }
   el.flipModeLabel.textContent = on ? 'מצב פנים-אל-פנים: פעיל' : 'מצב פנים-אל-פנים: כבוי';
   applyPanelBLocale();
   if (on) window.scrollTo({ top: 0 });
@@ -1137,7 +1289,7 @@ function showBigText({ text, langKey: wanted, src, srcLang, flip }) {
   el.bigTextContent.textContent = text;
   el.bigTextOriginal.dir = isLang(srcLang) ? LANGUAGES[srcLang].dir : 'auto';
   el.bigTextOriginal.textContent = src && src !== text ? src : '';
-  el.bigTextModal.classList.toggle('face-to-face-flip', !!flip);
+  $('bigTextBody').classList.toggle('face-to-face-flip', !!flip);
   el.bigTextModal.classList.remove('hidden');
   el.bigTextModal.scrollTop = 0;
   placeBanner();
@@ -1255,7 +1407,7 @@ function renderListenSetup() {
     b.dataset.mode = m.id;
     b.disabled = lm.running;
     b.className = 'rounded-xl border px-2 py-2 text-sm flex flex-col items-center gap-0.5 transition ' + (m.id === lm.mode
-      ? 'bg-amber-600 border-amber-500 text-white'
+      ? 'bg-amber-700 border-amber-500 text-white'
       : 'bg-slate-800 border-slate-700 text-slate-200 hover:bg-slate-700');
     const t = document.createElement('span'); t.className = 'font-semibold'; t.textContent = m.label;
     const sub = document.createElement('span'); sub.className = 'text-[11px] opacity-80'; sub.textContent = m.sub;
@@ -1278,7 +1430,7 @@ function renderListenSetup() {
     b.type = 'button';
     b.dataset.sec = String(sec);
     b.className = 'px-3 py-2 rounded-xl border text-sm transition ' + (sec === lm.sec
-      ? 'bg-amber-600 border-amber-500 text-white font-semibold'
+      ? 'bg-amber-700 border-amber-500 text-white font-semibold'
       : 'bg-slate-800 border-slate-700 text-slate-200 hover:bg-slate-700');
     b.textContent = `${sec / 60} דק׳`;
     b.disabled = lm.running;
@@ -1317,7 +1469,7 @@ function setListenUi() {
   lEl.start.textContent = lm.stopping ? 'מסיים...' : busy ? (lm.mode === 'silent' ? '⏹ עצור ותרגם' : '⏹ עצור האזנה') : idle;
   lEl.modes.querySelectorAll('button').forEach(b => { b.disabled = busy; });
   lEl.start.className = 'flex-1 py-3.5 rounded-xl font-semibold text-base text-white shadow-md transition ' +
-    (busy ? 'bg-rose-600 hover:bg-rose-500' + (lm.stopping ? '' : ' mic-listening') : 'bg-amber-600 hover:bg-amber-500');
+    (busy ? 'bg-rose-600 hover:bg-rose-500' + (lm.stopping ? '' : ' mic-listening') : 'bg-amber-700 hover:bg-amber-600');
   lEl.lang.disabled = busy;
   lEl.durations.querySelectorAll('button').forEach(b => { b.disabled = busy; });
   // כשמקליטים או כשיש תוצאות, ההגדרות מתקפלות כדי לפנות מקום לתרגום
@@ -1344,7 +1496,7 @@ function renderListenRow(row) {
   }
   row.el.textContent = '';
   const main = document.createElement('p');
-  if (row.status === 'pending') { main.className = 'text-sm text-slate-500'; main.textContent = 'מתרגם...'; }
+  if (row.status === 'pending') { main.className = 'text-sm text-slate-400'; main.textContent = 'מתרגם...'; }
   else if (row.status === 'failed') { main.className = 'text-sm text-rose-300 cursor-pointer'; main.textContent = 'לא תורגם. לחצו כאן כדי לנסות שוב.'; }
   else {
     main.className = 'text-base font-medium text-white leading-relaxed';
@@ -1636,6 +1788,7 @@ async function finishListening(session) {
 
 function openListen() {
   stopRecognition();
+  stopAutoTalk(); // שתי הקלטות במקביל מתחרות על המיקרופון
   stopSpeaking();
   renderListenSetup(); // יוצר את רשימת השפות בפעם הראשונה
   // בהקלטה שקטה ברירת המחדל היא זיהוי אוטומטי, ובתרגום חי השפה של דובר ב׳
@@ -1710,6 +1863,7 @@ const cm = { open: false, session: 0, image: null, previewUrl: null, res: null, 
 function openCam() {
   if (cm.open) return;
   stopRecognition();
+  stopAutoTalk();
   stopSpeaking();
   cm.open = true;
   cEl.modal.classList.remove('hidden');
@@ -1822,7 +1976,8 @@ async function renderPrices(prices, srcLang, session) {
     li.className = 'flex items-center justify-between gap-3';
     const a = document.createElement('bdi');
     a.className = 'text-slate-300';
-    a.textContent = p.text || `${p.amount} ${p.code}`;
+    // שם הפריט בשפת המשתמש (מהמודל), ואחריו המחיר כפי שנכתב
+    a.textContent = (p.item ? `${p.item} · ` : '') + (p.text || `${p.amount} ${p.code}`);
     const b = document.createElement('span');
     b.className = 'font-semibold text-emerald-300 whitespace-nowrap';
     b.dir = 'ltr';
@@ -1929,13 +2084,14 @@ async function checkSharedInbox() {
     const blob = imgRes ? await imgRes.blob() : null;
     await inbox.delete('./__shared-meta');
     await inbox.delete('./__shared-image');
-    if (blob && blob.size) {
-      await handleImageFile(new File([blob], 'shared-image', { type: blob.type || 'image/jpeg' }));
-    } else if (meta && meta.text) {
-      await handleSharedText(meta.text);
-    } else {
-      showBanner('לא התקבל טקסט או תמונה מהשיתוף.', 'warn');
-    }
+    // כל אתר יכול לשלוח לכתובת השיתוף, ולכן לא שולחים כלום לרשת (ולא משתמשים במפתח) לפני לחיצה של המשתמש
+    const image = blob && blob.size ? new File([blob], 'shared-image', { type: blob.type || 'image/jpeg' }) : null;
+    const text = meta && typeof meta.text === 'string' ? meta.text.trim() : '';
+    if (!image && !text) { showBanner('לא התקבל טקסט או תמונה מהשיתוף.', 'warn'); return; }
+    const preview = text ? `: "${text.length > 60 ? text.slice(0, 60) + '…' : text}"` : '';
+    showBanner(`התקבל${image ? 'ה תמונה' : ' טקסט'} ששותף אל המתורגמן${preview}. לתרגם?`, 'info', {
+      action: { label: 'תרגם', fn: () => (image ? handleImageFile(image) : handleSharedText(text)) }
+    });
   } catch { showBanner('לא הצלחתי לקרוא את מה ששותף.', 'warn'); }
 }
 
@@ -1969,7 +2125,7 @@ function renderVoices() {
     el.voiceInfo.appendChild(row);
   });
   const note = document.createElement('p');
-  note.className = 'text-slate-500';
+  note.className = 'text-slate-400';
   note.textContent = 'באנדרואיד הסימן ✓ לא תמיד אומר שהקול באמת מותקן. כדאי ללחוץ על כפתור ההשמעה ולבדוק שהקול מדבר בשפה הנכונה.';
   el.voiceInfo.appendChild(note);
   if (!loaded) setTimeout(() => { if (el.settings.open && voicesLoaded()) renderVoices(); }, 800);
@@ -2111,7 +2267,10 @@ async function runReadiness() {
   });
   add(`שיחון בלי רשת (${nB})`, () => {
     const n = PHRASES.filter(p => p[a] && p[bl]).length;
-    return n ? ['ok', `${n} משפטים מוכנים שעובדים בלי אינטרנט.`] : ['warn', `אין שיחון מוכן ל${nB}. התרגום יעבוד רק עם אינטרנט.`];
+    if (n) return ['ok', `${n} משפטים מוכנים שעובדים בלי אינטרנט.`];
+    const pr = preparedCount(phraseSourceLang(a), bl);
+    return pr ? ['ok', `${pr} משפטים שהוכנו מראש עובדים בלי אינטרנט.`]
+      : ['warn', `אין שיחון מובנה ל${nB}. בלי אינטרנט המשפטים לא יעבדו: לחצו "📥 הכן לשימוש בלי אינטרנט" מתחת למשפטים המהירים.`];
   });
   add('מפתח Groq', async () => {
     if (!key) return ['warn', 'אין מפתח. בלעדיו אין הקלטה שקטה, צילום ותרגום ב-Groq. התרגום הרגיל עובד.'];
@@ -2171,11 +2330,14 @@ $('optGenderB').addEventListener('change', e => setGender('B', e.target.value));
 $('genderBBtn').addEventListener('click', () => setGender('B', gender.B === '' ? 'male' : gender.B === 'male' ? 'female' : ''));
 renderGender();
 function setGroqStatus(cls, msg) { gEl.status.className = `text-xs min-h-[1rem] ${cls}`; gEl.status.textContent = msg; }
+// בלי מפתח Groq: כפתור "דברו" מוסתר במצב פנים-אל-פנים (ב-CSS)
+function syncGroqClass() { document.body.classList.toggle('no-groq', !getGroqKey()); }
 async function saveGroq() {
   const v = gEl.input.value.trim();
-  if (!v) { setGroqKey(''); setGroqStatus('text-slate-400', 'לא מוגדר מפתח. הקלטה שקטה לא תהיה זמינה.'); renderListenSetup(); return; }
+  if (!v) { setGroqKey(''); syncGroqClass(); setGroqStatus('text-slate-400', 'לא מוגדר מפתח. הקלטה שקטה לא תהיה זמינה.'); renderListenSetup(); return; }
   if (!looksLikeGroqKey(v)) { setGroqStatus('text-amber-300', 'זה לא נראה כמו מפתח Groq (מתחיל ב-gsk_). בדוק שהעתקת את כולו.'); return; }
   setGroqKey(v);
+  syncGroqClass();
   renderListenSetup();
   updateCamKeyHint();
   setGroqStatus('text-slate-400', 'נשמר. בודק שהמפתח עובד...');
@@ -2293,12 +2455,12 @@ el.flipModeBtn.addEventListener('click', () => {
 
 el.phraseActorA.addEventListener('click', () => {
   state.phraseActor = 'A';
-  el.phraseActorA.className = 'px-3 py-1.5 rounded-lg bg-sky-600 text-white font-medium';
+  el.phraseActorA.className = 'px-3 py-1.5 rounded-lg bg-sky-700 text-white font-medium';
   el.phraseActorB.className = 'px-3 py-1.5 rounded-lg bg-slate-800 text-slate-300 hover:bg-slate-700';
 });
 el.phraseActorB.addEventListener('click', () => {
   state.phraseActor = 'B';
-  el.phraseActorB.className = 'px-3 py-1.5 rounded-lg bg-emerald-600 text-white font-medium';
+  el.phraseActorB.className = 'px-3 py-1.5 rounded-lg bg-emerald-700 text-white font-medium';
   el.phraseActorA.className = 'px-3 py-1.5 rounded-lg bg-slate-800 text-slate-300 hover:bg-slate-700';
 });
 
@@ -2373,7 +2535,13 @@ el.installBtn.addEventListener('click', async () => {
   el.installBtn.classList.add('hidden');
 });
 
-window.addEventListener('offline', () => showBanner('אין חיבור לאינטרנט. המשפטים המהירים, "עוד משפטים", המועדפים ותרגומים ששמורים בזיכרון ממשיכים לעבוד.', 'warn', { sticky: true }));
+function offlineBannerText() {
+  const a = el.langA.value, b = el.langB.value;
+  if (hasPhrasebook(a, b) || a === b) return 'אין חיבור לאינטרנט. המשפטים המהירים, "עוד משפטים", המועדפים ותרגומים ששמורים בזיכרון ממשיכים לעבוד.';
+  const n = preparedCount(phraseSourceLang(a), b);
+  return `אין חיבור לאינטרנט. ל${LANGUAGES[b].nameHe} אין שיחון מובנה: ${n ? `${n} משפטים שהוכנו מראש,` : 'רק'} המועדפים ותרגומים ששמורים בזיכרון עובדים.`;
+}
+window.addEventListener('offline', () => showBanner(offlineBannerText(), 'warn', { sticky: true }));
 window.addEventListener('online', () => hideBanner());
 
 /* ---------- אתחול ---------- */
@@ -2386,10 +2554,15 @@ setActiveTurn('A');
 updateDirectionsAndTags();
 applyPanelBLocale();
 renderQuickPhrases();
+renderPrepareRow();
+syncGroqClass();
+$('prepareBtn').addEventListener('click', runPrepare);
 renderFavorites();
 renderHistory();
 if (!speechSupport.stt) {
-  showBanner('שים לב: זיהוי דיבור בדפדפן זה אינו זמין. ניתן להקליד או לבחור משפטים מהירים.', 'info');
+  showBanner(getGroqKey()
+    ? 'זיהוי הדיבור של הדפדפן הזה לא זמין, ולכן המיקרופון עובד דרך Whisper (מפתח Groq).'
+    : 'שים לב: זיהוי דיבור בדפדפן זה אינו זמין. ניתן להקליד או לבחור משפטים מהירים, או להוסיף מפתח Groq בהגדרות ולדבר דרך Whisper.', 'info');
 }
 if (!navigator.onLine) window.dispatchEvent(new Event('offline'));
 window.__tvtStarted = true; // שומר האתחול ב-index.html יודע שהאפליקציה עלתה
@@ -2406,6 +2579,8 @@ if ('serviceWorker' in navigator) {
     const a = document.activeElement;
     return !!state.activeMic || state.pending.A || state.pending.B || el.settings.open || isSpeaking() || lm.open || cm.open || wState.auto.on || !!wState.session ||
       !el.bigTextModal.classList.contains('hidden') || (a && (a.tagName === 'TEXTAREA' || a.tagName === 'INPUT')) ||
+      // תרגום שמוצג על המסך (אולי למישהו מולך): לא מרעננים לבד, רק מציעים "רענן עכשיו"
+      !!state.lastTranslated.A || !!state.lastTranslated.B || !!el.inputA.value.trim() || !!el.inputB.value.trim() ||
       Date.now() - lastActivity < 2 * 60 * 1000;
   };
   navigator.serviceWorker.addEventListener('controllerchange', () => {

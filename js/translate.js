@@ -1,36 +1,34 @@
-import { LANGUAGES } from './languages.js';
+import { LANGUAGES, looksUntranslated } from './languages.js';
 import { PHRASES } from './phrasebook.js';
 import { getGroqKey, GROQ_BASE } from './transcribe.js';
 import { availableModels, ENGLISH_NAME } from './vision.js';
 
-// סדר הניסיון: שרת אישי (אם הוגדר) ← שיחון (בלי רשת) ← זיכרון ← Groq (אם יש מפתח) ← MyMemory ← גיבויים במקביל (Google לא רשמי, Lingva).
+// סדר הניסיון: שרת אישי (אם הוגדר) ← שיחון (בלי רשת) ← משפטים שהוכנו מראש ← זיכרון ← Groq (אם יש מפתח) ← MyMemory.
+// אם אין תשובה תוך 4 שניות, Google מתחיל במקביל, והראשון שמצליח מנצח.
 // Google הלא רשמי: חינמי ועובד מהדפדפן, אבל אינו שירות רשמי ועלול להיחסם בלי הודעה.
-// Lingva: שרתי מתנדבים. בבדיקה ב-19.11.2026 כולם החזירו שגיאות, ולכן הם רק גיבוי אחרון.
+// Lingva (שרתי מתנדבים) הוסר ב-2.12.2026: כל השרתים החזירו 503/502 או תעודה שפגה, ורק שלחו את הטקסט לשווא.
 export const GOOGLE_URL = 'https://clients5.google.com/translate_a/t';
-export const LINGVA_INSTANCES = [
-  'https://lingva.ml',
-  'https://lingva.lunar.icu',
-  'https://translate.plausibility.cloud'
-];
 
 const EMAIL_KEY = 'tvt_email';
 const CACHE_KEY = 'tvt_cache_v2';
 const MM_SKIP_KEY = 'tvt_mm_skip';
 const CACHE_MAX = 300;
+const PREPARED_KEY = 'tvt_prepared_v1';
 
 const TOTAL_DEADLINE_MS = 12000;  // תקרה לכל התרגום, כדי שלא יחכו חצי דקה ברשת חלשה
 const MM_TIMEOUT_MS = 6000;
 const BACKUP_TIMEOUT_MS = 6000;
+const HEDGE_MS = 4000;            // אחרי כמה זמן בלי תשובה מתחילים גם את Google במקביל
+const MM_MAX_CHUNKS = 10;         // טקסט ארוך מאוד לא נשלח ל-MyMemory (עשרות בקשות שורפות את המכסה היומית)
 const MM_MAX_BYTES = 450;         // MyMemory מקבל עד 500 בתים לבקשה
 const BACKUP_MAX_BYTES = 1500;    // שומרים על כתובת קצרה מספיק
-const HOST_COOLDOWN_MS = 10 * 60 * 1000; // שרת גיבוי שנכשל לא נוסה שוב 10 דקות
 
 const own = (o, k) => o !== null && typeof o === 'object' && Object.prototype.hasOwnProperty.call(o, k);
 export const isLang = k => typeof k === 'string' && own(LANGUAGES, k);
 // 'auto' = שפת מקור לא ידועה (למשל הודעה ששותפה מאפליקציה אחרת). השירותים מזהים לבד.
 const AUTO = 'auto';
 const mmCode = k => (k === AUTO ? 'Autodetect' : LANGUAGES[k].mm);
-const lingvaCode = k => (k === AUTO ? 'auto' : LANGUAGES[k].lingva);
+const googleBase = k => (k === AUTO ? 'auto' : LANGUAGES[k].lingva); // הקודים של Google (עברית: iw)
 
 /* ---------- שרת אישי (Cloudflare Worker + Microsoft Translator) ---------- */
 // כשמוגדר, השרת הוא מנוע התרגום הראשי. אם הוא לא זמין, ממשיכים לשרשרת הרגילה בלי שהמשתמש ירגיש.
@@ -268,11 +266,15 @@ function loadCache() {
 }
 function cacheGet(key) {
   const c = loadCache();
-  return own(c, key) && typeof c[key] === 'string' && c[key] ? c[key] : null;
+  const v = own(c, key) ? c[key] : null;
+  if (typeof v === 'string' && v) return { text: v, source: '' };  // פורמט ישן
+  if (v && typeof v === 'object' && typeof v.t === 'string' && v.t) return { text: v.t, source: typeof v.s === 'string' ? v.s : '' };
+  return null;
 }
 function cachePut(key, value, gen) {
   if (gen !== cacheGen) return;
   try {
+    // value: { t: תרגום, s: מנוע }
     const c = loadCache(); // קוראים מחדש רגע לפני הכתיבה, כדי לא לדרוס תרגום שנשמר במקביל
     delete c[key];
     c[key] = value;
@@ -292,6 +294,47 @@ export function phrasebookLookup(text, from, to) {
   const n = norm(text);
   const hit = PHRASES.find(p => p[from] && norm(p[from]) === n);
   return hit && hit[to] ? hit[to] : null;
+}
+
+/* ---------- משפטים שהוכנו מראש: לשפות בלי שיחון מובנה (למשל גאורגית), כדי שיעבדו בלי אינטרנט ---------- */
+function loadPrepared() {
+  try { const d = JSON.parse(localStorage.getItem(PREPARED_KEY) || '{}'); return d && typeof d === 'object' && !Array.isArray(d) ? d : {}; } catch { return {}; }
+}
+export function preparedLookup(text, from, to) {
+  const d = loadPrepared()[`${from}|${to}`];
+  const v = d && own(d, norm(text)) ? d[norm(text)] : null;
+  return typeof v === 'string' && v ? v : null;
+}
+export function preparedCount(from, to) { const d = loadPrepared()[`${from}|${to}`]; return d ? Object.keys(d).length : 0; }
+export function hasPhrasebook(from, to) { return PHRASES.some(p => p[from] && p[to]); }
+
+/**
+ * מתרגם את כל משפטי השיחון לשפה שאין לה שיחון מובנה ושומר בטלפון. קודם בבקשה אחת ל-Groq (אם יש מפתח),
+ * ומה שלא הצליח משפט-משפט. תרגום שנראה לא בשפת היעד לא נשמר. מחזיר { saved, failed }.
+ */
+export async function preparePhrases(from, to, { onProgress, options = {} } = {}) {
+  const texts = [...new Set(PHRASES.map(p => p[from]).filter(Boolean))];
+  const out = {};
+  const good = (src, t) => t && !looksUntranslated(src, t, from, to);
+  let batch = null;
+  try { batch = await translateBatch(texts, from, to); } catch { batch = null; }
+  let done = 0;
+  for (let i = 0; i < texts.length; i++) {
+    const src = texts[i];
+    let t = batch && good(src, batch[i]) ? batch[i] : null;
+    if (!t) {
+      try { const r = await translate(src, from, to, options); if (!r.untranslated && good(src, r.text)) t = r.text; } catch { /* נשאר בלי */ }
+    }
+    if (t) out[norm(src)] = t;
+    done++;
+    if (onProgress) { try { onProgress(done, texts.length); } catch { /* ignore */ } }
+  }
+  try {
+    const all = loadPrepared();
+    all[`${from}|${to}`] = { ...(all[`${from}|${to}`] || {}), ...out };
+    localStorage.setItem(PREPARED_KEY, JSON.stringify(all));
+  } catch { return { saved: 0, failed: texts.length }; }
+  return { saved: Object.keys(out).length, failed: texts.length - Object.keys(out).length };
 }
 
 /* ---------- עזרים ---------- */
@@ -427,12 +470,8 @@ async function viaMyMemory(text, from, to, signal) {
   return tidy(out, text);
 }
 
-/* ---------- גיבויים ---------- */
-const hostFailedAt = {};
-const hostCooling = host => Date.now() - (hostFailedAt[host] || 0) < HOST_COOLDOWN_MS;
-const markFailed = host => { hostFailedAt[host] = Date.now(); };
-
-const googleCode = k => (k === 'zh' ? 'zh-CN' : lingvaCode(k));
+/* ---------- גיבוי: Google ---------- */
+const googleCode = k => (k === 'zh' ? 'zh-CN' : googleBase(k));
 
 // התשובה מגיעה בכמה צורות: ["תרגום"], [["תרגום","en"]], או {sentences:[{trans}]}
 export function parseGoogle(d) {
@@ -449,22 +488,8 @@ async function viaGoogle(text, from, to, signal) {
   return tidy(out, text);
 }
 
-async function viaLingvaAt(base, text, from, to, signal) {
-  const url = `${base}/api/v1/${lingvaCode(from)}/${lingvaCode(to)}/${encodeURIComponent(text)}`;
-  const d = await fetchJson(url, BACKUP_TIMEOUT_MS, signal);
-  if (!d || typeof d.translation !== 'string' || !d.translation.trim()) throw new Error('lingva: empty');
-  return tidy(d.translation, text);
-}
-
-function backups(text, from, to, signal) {
-  // Google תמיד מנוסה. שרת Lingva שנכשל לאחרונה מדולג (חוסך בקשות מיותרות, לא זמן, כי הכל רץ במקביל).
-  const lingva = LINGVA_INSTANCES.map(base => ({ host: base, name: 'lingva', run: (t, f, o) => viaLingvaAt(base, t, f, o, signal) }));
-  let lingvaUsable = lingva.filter(b => !hostCooling(b.host));
-  if (!lingvaUsable.length) lingvaUsable = lingva;
-  const list = [{ host: GOOGLE_URL, name: 'google', run: (t, f, o) => viaGoogle(t, f, o, signal) }].concat(lingvaUsable);
-  return list.map(b => inChunks(b.run, text, BACKUP_MAX_BYTES, from, to)
-    .then(out => ({ text: out, source: b.name }))
-    .catch(e => { if (!signal.aborted) markFailed(b.host); throw e; }));
+function viaBackup(text, from, to, signal) {
+  return inChunks((t, f, o) => viaGoogle(t, f, o, signal), text, BACKUP_MAX_BYTES, from, to).then(out => ({ text: out, source: 'google' }));
 }
 
 /**
@@ -496,6 +521,9 @@ export async function judgeSameMeaning(original, backTranslated, lang) {
  * 'unknown' = לא הצלחנו לבדוק (אין רשת או אין מפתח), ואין להציג אותו כאישור.
  */
 export async function verifyTranslation(original, from, translated, to) {
+  if (looksUntranslated(original, translated, from, to)) return { status: 'warn', back: '', note: 'נראה שהטקסט לא תורגם לשפת היעד', engine: '', untranslated: true };
+  // טקסט שחזר כמו שהוא (שם, מספר) אי אפשר לאמת בתרגום חוזר: הוא יחזור זהה גם אם לא תורגם
+  if (norm(translated) === norm(original)) return { status: 'unknown', back: '', note: '', engine: '' };
   let back = '', engine = '';
   for (const svc of ['google', 'mymemory']) {
     try { back = String(await probeTranslator(svc, translated, to, from) || '').trim(); engine = svc; if (back) break; } catch { /* מנסים את הבא */ }
@@ -523,12 +551,18 @@ export async function probeTranslator(service, text, from, to) {
 
 /* ---------- הפונקציה הראשית ---------- */
 const MSG_OFFLINE = 'אין חיבור לאינטרנט. משפטים מהשיחון (משפטים מהירים ו"עוד משפטים") עובדים גם בלי רשת.';
+const msgOfflineNoBook = name => `אין חיבור לאינטרנט. ל${name} אין שיחון מובנה: בלי רשת עובדים רק משפטים שהוכנו מראש או שכבר תורגמו פעם.`;
 const MSG_UNAVAILABLE = 'שירותי התרגום לא זמינים כרגע. בדוק חיבור אינטרנט ונסה שוב, או השתמש במשפטים המהירים.';
 const MSG_TIMEOUT = 'התרגום לוקח יותר מדי זמן (הרשת חלשה). נסה שוב, או השתמש במשפטים המהירים שעובדים בלי רשת.';
+export function offlineMessage(from, to) {
+  if (!isLang(to) || (isLang(from) && hasPhrasebook(from, to))) return MSG_OFFLINE;
+  return msgOfflineNoBook(LANGUAGES[to].nameHe);
+}
 
 /**
- * מחזיר { text, source } כאשר source הוא azure | phrasebook | cache | groq | mymemory | google | lingva | same.
- * options.onBackup() נקרא כשעוברים לשירותי הגיבוי (כדי להציג "מנסה שירות גיבוי").
+ * מחזיר { text, source } כאשר source הוא azure | phrasebook | prepared | cache | groq | mymemory | google | same.
+ * בזיכרון: origin = המנוע המקורי. untranslated: true = כל המנועים החזירו טקסט שלא בשפת היעד (לא נשמר בזיכרון).
+ * options.onBackup() נקרא כשמתחילים את Google (כדי להציג "מנסה שירות גיבוי").
  */
 export async function translate(text, from, to, options = {}) {
   const clean = String(text || '').trim();
@@ -538,66 +572,83 @@ export async function translate(text, from, to, options = {}) {
 
   const local = from === AUTO ? null : phrasebookLookup(clean, from, to);
   if (local) return { text: local, source: 'phrasebook' };
+  const prepared = from === AUTO ? null : preparedLookup(clean, from, to);
+  if (prepared) return { text: prepared, source: 'prepared' };
 
   const g = options.gender || {};
   const gTag = (g.speaker || g.listener) ? `|g:${g.speaker || '-'}>${g.listener || '-'}` : ''; // זכר/נקבה משנים את התרגום
   const key = `${from}|${to}${gTag}|${clean}`;
+  const bad = out => looksUntranslated(clean, out, from, to);
   const cached = cacheGet(key);
-  if (cached) return { text: cached, source: 'cache' };
+  if (cached && !bad(cached.text)) return { text: cached.text, source: 'cache', origin: cached.source };
 
-  if (typeof navigator !== 'undefined' && navigator.onLine === false) throw new Error(MSG_OFFLINE);
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) throw new Error(offlineMessage(from, to));
 
   const gen = cacheGen;
   const ctrl = new AbortController();
   let timedOut = false;
+  const t0 = Date.now();
   const deadline = setTimeout(() => { timedOut = true; ctrl.abort(); }, TOTAL_DEADLINE_MS);
-  const finish = (out, source) => { cachePut(key, out, gen); return { text: out, source }; };
+  // כשל אחרי יותר מ-8 שניות הוא רשת איטית ולא שירות שנפל: ההודעה אומרת לנסות שוב
+  const failMessage = () => (timedOut || Date.now() - t0 > 8000 ? MSG_TIMEOUT : MSG_UNAVAILABLE);
+  const finish = (out, source) => { cachePut(key, { t: out, s: source }, gen); return { text: out, source }; };
+  // תוצאה חשודה (לא בשפת היעד): מחזירים אותה רק אם אין תרגום טוב, ועם סימון.
+  // טקסט שחזר כמו שהוא אבל נראה תקין (שם, מספר): מנסים קודם מנוע נוסף, ואם אין, מחזירים אותו בלי סימון.
+  let candidate = null, echoed = null;
+  const keep = (out, source) => { if (!candidate && out) candidate = { text: out, source }; };
+  const accept = source => out => {
+    if (bad(out)) { keep(out, source); throw new Error('untranslated'); }
+    if (from !== AUTO && norm(out) === norm(clean)) { if (!echoed) echoed = { text: out, source }; throw new Error('unchanged'); }
+    return { text: out, source };
+  };
+  let announced = false;
+  const announceBackup = () => { if (announced) return; announced = true; if (options.onBackup) { try { options.onBackup(); } catch { /* ignore */ } } };
+  const backupStep = () => viaBackup(clean, from, to, ctrl.signal).then(r => accept(r.source)(r.text));
+  const groqStep = async () => {
+    if (!groqReady()) throw new Error('groq: off');
+    const out = await inChunks(viaGroq, clean, GROQ_TR_MAX_BYTES, from, to, ctrl.signal, { gender: options.gender, context: options.context });
+    lastGroqTranslateError = '';
+    return accept('groq')(out);
+  };
+  const mmStep = async () => {
+    if (mmSkipped() || splitText(clean, MM_MAX_BYTES).length > MM_MAX_CHUNKS) throw new Error('mymemory: skipped');
+    return accept('mymemory')(await inChunks(viaMyMemory, clean, MM_MAX_BYTES, from, to, ctrl.signal));
+  };
 
   try {
     if (getServer()) {
       try {
         const out = await inChunks(viaServer, clean, SERVER_MAX_BYTES, from, to, ctrl.signal);
         lastServerError = '';
-        return finish(out, 'azure');
+        if (!bad(out)) return finish(out, 'azure');
+        keep(out, 'azure');
       } catch (e) { lastServerError = (e && e.message) || 'server error'; /* ממשיכים לשרשרת הרגילה */ }
       if (timedOut) throw new Error(MSG_TIMEOUT);
     }
-    let sameAsSource = null, sameSource = 'mymemory';
-    if (groqReady()) {
-      try {
-        const out = await inChunks(viaGroq, clean, GROQ_TR_MAX_BYTES, from, to, ctrl.signal, { gender: options.gender, context: options.context });
-        lastGroqTranslateError = '';
-        if (from === AUTO || norm(out) !== norm(clean)) return finish(out, 'groq');
-        sameAsSource = out; sameSource = 'groq'; // חזר בלי שינוי: אולי שם או מספר. נבדוק גם בשירות נוסף.
-      } catch { /* ממשיכים לשרשרת הרגילה */ }
-      if (timedOut) throw new Error(MSG_TIMEOUT);
-    }
+    let r = null;
     if (from === AUTO) {
-      // שפה לא ידועה: קודם הגיבויים (Google מזהה שפה טוב), ואחר כך MyMemory עם זיהוי אוטומטי
-      if (options.onBackup) { try { options.onBackup(); } catch { /* ignore */ } }
-      try { const r = await firstSuccess(backups(clean, from, to, ctrl.signal)); return finish(r.text, r.source); } catch { /* ממשיכים */ }
-      if (!timedOut && !mmSkipped()) {
-        try { const out = await inChunks(viaMyMemory, clean, MM_MAX_BYTES, from, to, ctrl.signal); if (out) return finish(out, 'mymemory'); } catch { /* ignore */ }
-      }
-      throw new Error(timedOut ? MSG_TIMEOUT : MSG_UNAVAILABLE);
+      // שפה לא ידועה: Groq, ואחריו Google (מזהה שפה טוב), ובסוף MyMemory עם זיהוי אוטומטי
+      try { r = await groqStep(); } catch { /* ממשיכים */ }
+      if (!r && !timedOut) { announceBackup(); try { r = await backupStep(); } catch { /* ממשיכים */ } }
+      if (!r && !timedOut) { try { r = await mmStep(); } catch { /* ממשיכים */ } }
+    } else {
+      // Groq ואחריו MyMemory. אם אין תשובה תוך HEDGE_MS, או שהם נכשלו, Google מתחיל במקביל, והראשון שמצליח מנצח.
+      let kick;
+      const kicked = new Promise(res => { kick = res; });
+      const hedge = setTimeout(() => kick(), HEDGE_MS);
+      const primary = (async () => {
+        try { return await groqStep(); } catch { if (timedOut) throw new Error('timeout'); }
+        return mmStep();
+      })().catch(e => { kick(); throw e; });
+      const backup = kicked.then(() => { if (ctrl.signal.aborted) throw new Error('aborted'); announceBackup(); return backupStep(); });
+      try { r = await firstSuccess([primary, backup]); } catch { /* כולם נכשלו */ } finally { clearTimeout(hedge); }
     }
-    if (!mmSkipped()) {
-      try {
-        const out = await inChunks(viaMyMemory, clean, MM_MAX_BYTES, from, to, ctrl.signal);
-        if (norm(out) !== norm(clean)) return finish(out, 'mymemory');
-        sameAsSource = out; sameSource = 'mymemory'; // חזר בלי שינוי: אולי שם או מספר, אולי כשל. נבדוק בגיבוי.
-      } catch { /* עוברים לגיבוי */ }
-    }
-    if (timedOut) throw new Error(MSG_TIMEOUT);
-    if (options.onBackup) { try { options.onBackup(); } catch { /* ignore */ } }
-    try {
-      const r = await firstSuccess(backups(clean, from, to, ctrl.signal));
-      return finish(r.text, r.source);
-    } catch { /* כולם נכשלו */ }
-    if (sameAsSource) return { text: sameAsSource, source: sameSource };
-    throw new Error(timedOut ? MSG_TIMEOUT : MSG_UNAVAILABLE);
+    if (r) return finish(r.text, r.source);
+    if (echoed) return { text: echoed.text, source: echoed.source };
+    if (candidate) return { text: candidate.text, source: candidate.source, untranslated: true };
+    throw new Error(failMessage());
   } finally {
     clearTimeout(deadline);
-    ctrl.abort(); // עוצר בקשות גיבוי שעדיין באוויר
+    ctrl.abort(); // עוצר בקשות שעדיין באוויר
   }
 }

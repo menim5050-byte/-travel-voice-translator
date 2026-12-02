@@ -11,6 +11,29 @@ const WHISPER_MODELS = [GROQ_MODEL, 'whisper-large-v3'];
 // (שיעור שגיאות כ-10.3% מול 12% ב-turbo), ומגבלות השימוש החינמיות של שני המודלים זהות. הקלטות ארוכות נשארות על turbo.
 export const CONVERSATION_MODELS = ['whisper-large-v3', GROQ_MODEL];
 
+/**
+ * fetch עם הגבלת זמן שכוללת גם את קריאת התשובה. ברשת תקועה (נדידה, Wi-Fi של מלון) בקשה בלי הגבלה
+ * נשארת פתוחה בלי סוף, והמסך נתקע על "מתמלל...". מחזיר { res, text }. בזמן שנגמר זורק שגיאה עם code='timeout'.
+ */
+export async function fetchWithTimeout(url, init = {}, ms = 20000, outer) {
+  const ctrl = new AbortController();
+  let timedOut = false;
+  const timer = setTimeout(() => { timedOut = true; ctrl.abort(); }, ms);
+  const onOuter = () => ctrl.abort();
+  if (outer) { if (outer.aborted) ctrl.abort(); else outer.addEventListener('abort', onOuter); }
+  try {
+    const res = await fetch(url, { ...init, signal: ctrl.signal });
+    const text = await res.text();
+    return { res, text };
+  } catch (e) {
+    if (timedOut) throw Object.assign(new Error('timeout'), { code: 'timeout' });
+    throw e;
+  } finally {
+    clearTimeout(timer);
+    if (outer) outer.removeEventListener('abort', onOuter);
+  }
+}
+
 export function getGroqKey() { try { return localStorage.getItem(KEY) || ''; } catch { return ''; } }
 export function setGroqKey(v) { try { v ? localStorage.setItem(KEY, v) : localStorage.removeItem(KEY); } catch { /* ignore */ } }
 export const looksLikeGroqKey = v => /^gsk_[A-Za-z0-9]{20,}$/.test(String(v || '').trim());
@@ -50,13 +73,13 @@ function errorFor(status, body) {
 
 /** בודק שהמפתח עובד (ושהדפדפן יכול לפנות ל-Groq). מחזיר true או זורק שגיאה עם text בעברית. */
 export async function testGroqKey(key) {
-  let res;
+  let res, body;
   try {
-    res = await fetch(`${GROQ_BASE}/models`, { headers: { Authorization: `Bearer ${key}` }, referrerPolicy: 'no-referrer' });
-  } catch {
-    const e = new Error('אין חיבור לשירות Groq (בדוק אינטרנט).'); e.code = 'network'; throw e;
+    ({ res, text: body } = await fetchWithTimeout(`${GROQ_BASE}/models`, { headers: { Authorization: `Bearer ${key}` }, referrerPolicy: 'no-referrer' }, 15000));
+  } catch (err) {
+    const e = new Error(err.code === 'timeout' ? 'Groq לא ענה תוך 15 שניות (הרשת חלשה). נסה שוב.' : 'אין חיבור לשירות Groq (בדוק אינטרנט).'); e.code = err.code === 'timeout' ? 'timeout' : 'network'; throw e;
   }
-  if (!res.ok) { const x = errorFor(res.status, await res.text().catch(() => '')); const e = new Error(x.text); e.code = x.code; throw e; }
+  if (!res.ok) { const x = errorFor(res.status, body); const e = new Error(x.text); e.code = x.code; throw e; }
   return true;
 }
 
@@ -80,6 +103,8 @@ export async function transcribe(blob, { langKey = 'auto', filename = 'recording
   const key = getGroqKey();
   if (!key) { const e = new Error('חסר מפתח Groq. הוסף אותו בהגדרות.'); e.code = 'no-key'; throw e; }
   let res, body = '', usedModel = '';
+  // זמן מרבי לכל ניסיון: 25 שניות, ועוד 10 שניות לכל מגה-בייט של הקלטה (הקלטה ארוכה במצב האזנה)
+  const limitMs = 25000 + Math.ceil((blob && blob.size ? blob.size : 0) / 1e6) * 10000;
   for (const model of models) {
     usedModel = model;
     const form = new FormData();
@@ -90,14 +115,16 @@ export async function transcribe(blob, { langKey = 'auto', filename = 'recording
     if (langKey && langKey !== 'auto') form.append('language', langKey);
     if (prompt) form.append('prompt', String(prompt).slice(0, 400)); // הקשר: שמות מקומות ומשפטים אחרונים (Groq מגביל ל-224 אסימונים)
     try {
-      res = await fetch(`${GROQ_BASE}/audio/transcriptions`, {
-        method: 'POST', headers: { Authorization: `Bearer ${key}` }, body: form, signal, referrerPolicy: 'no-referrer'
-      });
+      ({ res, text: body } = await fetchWithTimeout(`${GROQ_BASE}/audio/transcriptions`, {
+        method: 'POST', headers: { Authorization: `Bearer ${key}` }, body: form, referrerPolicy: 'no-referrer'
+      }, limitMs, signal));
     } catch (err) {
-      const e = new Error(signal && signal.aborted ? 'השליחה בוטלה.' : 'אין חיבור לשירות התמלול. ההקלטה נשמרה, אפשר לנסות שוב.');
-      e.code = 'network'; throw e;
+      const aborted = signal && signal.aborted;
+      const e = new Error(aborted ? 'השליחה בוטלה.' : err.code === 'timeout'
+        ? 'התמלול לוקח יותר מדי זמן (הרשת חלשה). ההקלטה שמורה, אפשר לנסות שוב.'
+        : 'אין חיבור לשירות התמלול. ההקלטה שמורה, אפשר לנסות שוב.');
+      e.code = aborted ? 'aborted' : err.code === 'timeout' ? 'timeout' : 'network'; throw e;
     }
-    body = await res.text().catch(() => '');
     // המודל הושבת, או שהגענו למגבלה שלו: מנסים את המודל הבא ברשימה
     const gone = res.status === 404 || res.status === 429 || (res.status === 400 && /model_not_found|decommissioned|does not exist/i.test(body));
     if (!gone) break;

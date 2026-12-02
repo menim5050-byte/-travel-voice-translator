@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <title>מתורגמן קולי דו-כיווני | עברית · אנגלית · רומנית · ערבית · תאילנדית · רוסית</title>
-  <meta name="description" content="מתורגמן קולי דו-כיווני לטיולים, 22 שפות" />
+  <meta name="description" content="מתורגמן קולי דו-כיווני לטיולים, 23 שפות" />
   <meta name="robots" content="noindex" />
   <meta name="theme-color" content="#020617" />
   <link rel="manifest" href="manifest.json" />
@@ -13,7 +13,7 @@
   <meta name="mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-title" content="מתורגמן" />
-  <link rel="stylesheet" href="css/styles.css?v=7df9ee47bf" />
+  <link rel="stylesheet" href="css/styles.css?v=653ee42326" />
 </head>
 <body class="bg-slate-950 text-slate-100 min-h-screen flex flex-col">
 
@@ -29,27 +29,27 @@
       </div>
 
       <div class="flex flex-wrap items-center gap-2">
-        <label class="inline-flex items-center gap-2 text-xs sm:text-sm bg-slate-800 hover:bg-slate-700/80 px-3 py-1.5 rounded-lg cursor-pointer select-none border border-slate-700">
+        <label class="inline-flex items-center gap-2 text-sm bg-slate-800 hover:bg-slate-700/80 px-3 py-1.5 rounded-lg cursor-pointer select-none border border-slate-700">
           <input id="autoSpeakToggle" type="checkbox" checked class="accent-indigo-500 w-4 h-4 rounded" />
           <span>הקראה אוטומטית</span>
         </label>
 
-        <button id="flipModeBtn" type="button" class="inline-flex items-center gap-1.5 text-xs sm:text-sm bg-slate-800 hover:bg-slate-700 px-3 py-1.5 rounded-lg border border-slate-700 transition">
+        <button id="flipModeBtn" type="button" class="inline-flex items-center gap-1.5 text-sm bg-slate-800 hover:bg-slate-700 px-3 py-1.5 rounded-lg border border-slate-700 transition">
           <span aria-hidden="true">🔄</span>
           <span id="flipModeLabel">מצב פנים-אל-פנים: כבוי</span>
         </button>
 
-        <button id="testAudioBtn" type="button" class="f2f-hide inline-flex items-center gap-1.5 text-xs sm:text-sm bg-slate-800 hover:bg-slate-700 text-slate-200 px-3 py-1.5 rounded-lg border border-slate-700 transition">
+        <button id="testAudioBtn" type="button" class="f2f-hide inline-flex items-center gap-1.5 text-sm bg-slate-800 hover:bg-slate-700 text-slate-200 px-3 py-1.5 rounded-lg border border-slate-700 transition">
           <span aria-hidden="true">🔊</span>
           <span>בדיקת שמע</span>
         </button>
 
-        <button id="settingsBtn" type="button" class="f2f-hide inline-flex items-center gap-1.5 text-xs sm:text-sm bg-slate-800 hover:bg-slate-700 text-slate-200 px-3 py-1.5 rounded-lg border border-slate-700 transition" aria-label="הגדרות">
+        <button id="settingsBtn" type="button" class="f2f-hide inline-flex items-center gap-1.5 text-sm bg-slate-800 hover:bg-slate-700 text-slate-200 px-3 py-1.5 rounded-lg border border-slate-700 transition" aria-label="הגדרות">
           <span aria-hidden="true">⚙️</span>
           <span>הגדרות</span>
         </button>
 
-        <button id="swapLangsBtn" type="button" class="f2f-hide inline-flex items-center gap-1.5 text-xs sm:text-sm bg-indigo-600/20 hover:bg-indigo-600/30 text-indigo-300 px-3 py-1.5 rounded-lg border border-indigo-500/40 transition">
+        <button id="swapLangsBtn" type="button" class="f2f-hide inline-flex items-center gap-1.5 text-sm bg-indigo-600/20 hover:bg-indigo-600/30 text-indigo-300 px-3 py-1.5 rounded-lg border border-indigo-500/40 transition">
           <span aria-hidden="true">⇄</span>
           <span>החלף שפות</span>
         </button>
@@ -74,7 +74,7 @@
     <!-- 2-Step Turn Switcher -->
     <section id="turnSection" class="f2f-hide bg-slate-900 border border-slate-800 rounded-2xl p-3 sm:p-4 flex flex-wrap items-center justify-between gap-3 shadow-md">
       <div class="flex items-center gap-2 flex-wrap">
-        <button id="turnStep1Btn" type="button" class="px-3.5 py-2 rounded-xl text-xs sm:text-sm font-semibold bg-sky-600 text-white shadow transition">
+        <button id="turnStep1Btn" type="button" class="px-3.5 py-2 rounded-xl text-xs sm:text-sm font-semibold bg-sky-700 text-white shadow transition">
           שלב 1: אני מדבר (דובר א׳)
         </button>
         <button id="turnStep2Btn" type="button" class="px-3.5 py-2 rounded-xl text-xs sm:text-sm font-semibold bg-slate-800 text-slate-300 hover:bg-slate-700 transition">
@@ -151,9 +151,13 @@
           </select>
         </div>
 
+        <div id="f2fInfoA" class="f2f-info flex-col gap-1.5 bg-slate-950/80 border border-slate-800 rounded-xl p-3">
+          <p class="text-xs text-slate-400">על התרגום שהוצג לדובר ב׳:</p>
+        </div>
+
         <!-- Mic & Status -->
         <div class="flex items-center gap-3">
-          <button id="micBtnA" type="button" class="flex-1 flex items-center justify-center gap-2.5 py-3.5 px-4 rounded-xl font-semibold text-sm sm:text-base bg-sky-600 hover:bg-sky-500 active:scale-[0.99] text-white transition shadow-md">
+          <button id="micBtnA" type="button" class="flex-1 flex items-center justify-center gap-2.5 py-3.5 px-4 rounded-xl font-semibold text-sm sm:text-base bg-sky-700 hover:bg-sky-600 active:scale-[0.99] text-white transition shadow-md">
             <span id="micIconA" aria-hidden="true">🎤</span>
             <span id="micLabelA">לחץ לדיבור (דובר א׳)</span>
           </button>
@@ -165,8 +169,8 @@
         <!-- Text Input Fallback / Edit -->
         <div class="flex flex-col gap-2">
           <div class="flex gap-2">
-            <textarea id="inputA" rows="2" aria-label="טקסט של דובר א׳" placeholder="הדיבור יופיע כאן, או הקלד טקסט לתרגום..." class="w-full bg-slate-950/70 border border-slate-800 rounded-xl px-3 py-2 text-sm text-slate-100 placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-sky-500 resize-none"></textarea>
-            <button id="sendBtnA" type="button" class="px-4 rounded-xl bg-sky-600 hover:bg-sky-500 text-white font-semibold text-sm shrink-0 transition shadow">
+            <textarea id="inputA" rows="2" aria-label="טקסט של דובר א׳" placeholder="הדיבור יופיע כאן, או הקלד..." class="w-full bg-slate-950/70 border border-slate-800 rounded-xl px-3 py-2 text-sm text-slate-100 placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-sky-500 resize-none"></textarea>
+            <button id="sendBtnA" type="button" class="px-4 rounded-xl bg-sky-700 hover:bg-sky-600 text-white font-semibold text-sm shrink-0 transition shadow">
               🔊 תרגם והשמע
             </button>
           </div>
@@ -175,14 +179,14 @@
 
         <!-- Latest Translation Result for Speaker A -> B -->
         <div id="outBoxA" class="out-box scroll-mt-40 bg-slate-950/80 border border-slate-800 rounded-xl p-3.5 flex flex-col gap-1.5 min-h-[5.5rem]">
-          <div class="flex items-center justify-between gap-2 text-xs text-slate-400">
+          <div class="flex items-center justify-between gap-2 text-sm text-slate-300">
             <span id="targetTagA">תרגום עבור דובר ב׳:</span>
             <div class="flex items-center gap-3 shrink-0">
               <button id="bigTextBtnA" type="button" class="hit hover:text-white transition">⛶ הגדל</button>
               <button id="copyBtnA" type="button" class="hit hover:text-white transition">העתק</button>
             </div>
           </div>
-          <p id="outputA" aria-live="polite" class="text-base sm:text-lg font-medium text-emerald-300 leading-relaxed break-words">ממתין לדיבור או טקסט...</p>
+          <p id="outputA" aria-live="polite" class="text-lg sm:text-xl font-medium text-emerald-300 leading-relaxed break-words">ממתין לדיבור או טקסט...</p>
           <p id="backA" class="hidden text-xs text-slate-400 leading-relaxed"></p>
           <p id="verifyA" class="hidden text-xs leading-relaxed"></p>
           <p id="pronA" class="hidden text-xs leading-relaxed text-amber-200/90"></p>
@@ -194,7 +198,7 @@
       </article>
 
       <!-- Speaker B -->
-      <article id="panelB" class="bg-slate-900 border border-slate-800 opacity-85 rounded-2xl p-4 sm:p-5 flex flex-col gap-3.5 shadow-lg transition-flip transition">
+      <article id="panelB" class="bg-slate-900 border border-slate-800 rounded-2xl p-4 sm:p-5 flex flex-col gap-3.5 shadow-lg transition-flip transition">
         <div class="flex items-center justify-between gap-2">
           <div class="flex items-center gap-2">
             <span class="w-3 h-3 rounded-full bg-emerald-400"></span>
@@ -232,7 +236,7 @@
 
         <!-- Mic & Status -->
         <div class="flex items-center gap-3">
-          <button id="micBtnB" type="button" class="flex-1 flex items-center justify-center gap-2.5 py-3.5 px-4 rounded-xl font-semibold text-sm sm:text-base bg-emerald-600 hover:bg-emerald-500 active:scale-[0.99] text-white transition shadow-md">
+          <button id="micBtnB" type="button" class="flex-1 flex items-center justify-center gap-2.5 py-3.5 px-4 rounded-xl font-semibold text-sm sm:text-base bg-emerald-700 hover:bg-emerald-600 active:scale-[0.99] text-white transition shadow-md">
             <span id="micIconB" aria-hidden="true">🎤</span>
             <span id="micLabelB">לחץ לדיבור (דובר ב׳)</span>
           </button>
@@ -244,8 +248,8 @@
         <!-- Text Input Fallback / Edit -->
         <div class="flex flex-col gap-2">
           <div class="flex gap-2">
-            <textarea id="inputB" rows="2" aria-label="טקסט של דובר ב׳" placeholder="הדיבור יופיע כאן, או הקלד טקסט לתרגום..." class="w-full bg-slate-950/70 border border-slate-800 rounded-xl px-3 py-2 text-sm text-slate-100 placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-emerald-500 resize-none"></textarea>
-            <button id="sendBtnB" type="button" class="px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-semibold text-sm shrink-0 transition shadow">
+            <textarea id="inputB" rows="2" aria-label="טקסט של דובר ב׳" placeholder="הדיבור יופיע כאן, או הקלד..." class="w-full bg-slate-950/70 border border-slate-800 rounded-xl px-3 py-2 text-sm text-slate-100 placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-emerald-500 resize-none"></textarea>
+            <button id="sendBtnB" type="button" class="px-4 rounded-xl bg-emerald-700 hover:bg-emerald-600 text-white font-semibold text-sm shrink-0 transition shadow">
               🔊 תרגם והשמע
             </button>
           </div>
@@ -254,14 +258,14 @@
 
         <!-- Latest Translation Result for Speaker B -> A -->
         <div id="outBoxB" class="out-box scroll-mt-40 bg-slate-950/80 border border-slate-800 rounded-xl p-3.5 flex flex-col gap-1.5 min-h-[5.5rem]">
-          <div class="flex items-center justify-between gap-2 text-xs text-slate-400">
+          <div class="flex items-center justify-between gap-2 text-sm text-slate-300">
             <span id="targetTagB">תרגום עבור דובר א׳:</span>
             <div class="flex items-center gap-3 shrink-0">
               <button id="bigTextBtnB" type="button" class="hit hover:text-white transition">⛶ הגדל</button>
               <button id="copyBtnB" type="button" class="hit hover:text-white transition">העתק</button>
             </div>
           </div>
-          <p id="outputB" aria-live="polite" class="text-base sm:text-lg font-medium text-sky-300 leading-relaxed break-words">ממתין לדיבור או טקסט...</p>
+          <p id="outputB" aria-live="polite" class="text-lg sm:text-xl font-medium text-sky-300 leading-relaxed break-words">ממתין לדיבור או טקסט...</p>
           <p id="backB" class="hidden text-xs text-slate-400 leading-relaxed"></p>
           <p id="verifyB" class="hidden text-xs leading-relaxed"></p>
           <p id="pronB" class="hidden text-xs leading-relaxed text-amber-200/90"></p>
@@ -280,7 +284,7 @@
         <h3 class="text-sm font-semibold text-amber-200">🎧 מה מדברים סביבי?</h3>
         <p class="text-xs text-slate-400">הקלטה שקטה לזמן שתבחר, ובסוף כל השיחה מתורגמת לעברית בכתב.</p>
       </div>
-      <button id="listenOpenBtn" type="button" class="shrink-0 px-4 py-2.5 rounded-xl bg-amber-600 hover:bg-amber-500 text-white text-sm font-semibold shadow transition">מצב האזנה</button>
+      <button id="listenOpenBtn" type="button" class="shrink-0 px-4 py-2.5 rounded-xl bg-amber-700 hover:bg-amber-600 text-white text-sm font-semibold shadow transition">מצב האזנה</button>
     </section>
 
     <!-- Camera entry -->
@@ -290,7 +294,7 @@
         <p class="text-xs text-slate-400">שלטים, תפריטים, הודעות. מחירים מוצגים גם בשקלים.</p>
       </div>
       <div class="flex gap-2 shrink-0">
-        <button id="camShootBtn" type="button" class="px-4 py-2.5 rounded-xl bg-sky-600 hover:bg-sky-500 text-white text-sm font-semibold shadow transition">📷 צלם</button>
+        <button id="camShootBtn" type="button" class="px-4 py-2.5 rounded-xl bg-sky-700 hover:bg-sky-600 text-white text-sm font-semibold shadow transition">📷 צלם</button>
         <button id="camGalleryBtn" type="button" aria-label="בחר תמונה מהגלריה" class="px-3 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-sm transition">🖼️</button>
       </div>
       <input id="camInput" type="file" accept="image/*" capture="environment" class="hidden" />
@@ -303,7 +307,7 @@
         <h3 class="text-sm font-semibold text-slate-200">משפטים מהירים (לחיצה תתרגם ותקריא מיד)</h3>
         <div class="flex items-center gap-2 text-xs text-slate-400">
           <span>שלח בתור:</span>
-          <button id="phraseActorA" type="button" class="px-3 py-1.5 rounded-lg bg-sky-600 text-white font-medium">דובר א׳</button>
+          <button id="phraseActorA" type="button" class="px-3 py-1.5 rounded-lg bg-sky-700 text-white font-medium">דובר א׳</button>
           <button id="phraseActorB" type="button" class="px-3 py-1.5 rounded-lg bg-slate-800 text-slate-300 hover:bg-slate-700">דובר ב׳</button>
         </div>
       </div>
@@ -314,6 +318,10 @@
       <div id="quickPhrasesGrid" class="flex flex-wrap gap-2"></div>
       <button id="moreToggleBtn" type="button" aria-expanded="false" class="hit mt-3 text-xs text-indigo-300 hover:text-indigo-200 transition">עוד משפטים ▾</button>
       <div id="morePhrases" class="hidden mt-3 flex flex-col gap-3"></div>
+      <div id="prepareRow" class="hidden mt-3 rounded-xl border border-amber-700 bg-amber-950 px-3 py-2.5 flex flex-wrap items-center gap-2">
+        <p id="prepareText" class="flex-1 min-w-[12rem] text-sm text-amber-100 leading-relaxed" aria-live="polite"></p>
+        <button id="prepareBtn" type="button" class="shrink-0 min-h-[44px] px-3.5 rounded-xl bg-amber-700 hover:bg-amber-600 disabled:opacity-60 text-white text-sm font-semibold transition">📥 הכן לשימוש בלי אינטרנט</button>
+      </div>
       <div class="mt-3 pt-3 border-t border-slate-800 flex flex-wrap items-center gap-2">
         <span class="text-xs text-slate-400 shrink-0">🏨 המלון שלי:</span>
         <input id="hotelInput" type="text" aria-label="שם המלון או הכתובת" placeholder="הקלד שם מלון או כתובת (יישמר אוטומטית)..." class="flex-1 min-w-[180px] bg-slate-950/70 border border-slate-800 rounded-xl px-3 py-2 text-xs sm:text-sm text-slate-100 placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-indigo-500" />
@@ -341,7 +349,7 @@
 
   <!-- Fullscreen Big-Text Modal -->
   <div id="bigTextModal" role="dialog" aria-modal="true" aria-labelledby="bigTextLangLabel" class="hidden fixed inset-0 z-[55] bg-slate-950/95 backdrop-blur-sm flex flex-col overflow-y-auto overscroll-contain text-center">
-    <div class="max-w-3xl w-full mx-auto my-auto flex flex-col items-center gap-5 px-6 pt-8 pb-4">
+    <div id="bigTextBody" class="max-w-3xl w-full mx-auto my-auto flex flex-col items-center gap-5 px-6 pt-8 pb-4">
       <p id="bigTextLangLabel" class="text-sm text-slate-400"></p>
       <p id="bigTextContent" class="text-3xl sm:text-5xl font-bold text-white leading-snug break-words w-full"></p>
       <p id="bigTextOriginal" class="text-sm text-slate-400 break-words w-full"></p>
@@ -371,7 +379,7 @@
         <p id="camStatus" class="text-sm text-slate-300 min-h-[1.25rem]" aria-live="polite"></p>
         <div id="camResult" class="hidden flex flex-col gap-3">
           <div class="bg-slate-900 border border-slate-800 rounded-2xl p-3.5 flex flex-col gap-2">
-            <div class="flex items-center justify-between gap-2 text-xs text-slate-400">
+            <div class="flex items-center justify-between gap-2 text-sm text-slate-300">
               <span id="camTargetTag">תרגום:</span>
               <div class="flex items-center gap-3 shrink-0">
                 <button id="camBigBtn" type="button" class="hit hover:text-white transition">⛶ הגדל</button>
@@ -385,7 +393,7 @@
           <div id="camPrices" class="hidden bg-slate-900 border border-emerald-800/50 rounded-2xl p-3 flex flex-col gap-1.5">
             <p class="text-xs text-emerald-300 font-semibold">💰 מחירים בשקלים (בקירוב)</p>
             <ul id="camPriceList" class="flex flex-col gap-1 text-sm"></ul>
-            <p id="camRatesInfo" class="text-[11px] text-slate-500"></p>
+            <p id="camRatesInfo" class="text-[11px] text-slate-400"></p>
           </div>
           <details class="bg-slate-900 border border-slate-800 rounded-2xl p-3">
             <summary class="text-xs text-slate-400 cursor-pointer py-1">טקסט מקורי <span id="camLangName"></span></summary>
@@ -398,12 +406,12 @@
         </div>
       </div>
       <div class="flex items-center gap-2 flex-wrap">
-        <button id="camRetakeBtn" type="button" class="flex-1 py-3 rounded-xl bg-sky-600 hover:bg-sky-500 text-white font-semibold shadow transition">📷 צלם שוב</button>
+        <button id="camRetakeBtn" type="button" class="flex-1 py-3 rounded-xl bg-sky-700 hover:bg-sky-600 text-white font-semibold shadow transition">📷 צלם שוב</button>
         <button id="camPickBtn" type="button" class="py-3 px-4 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-sm">🖼️ מהגלריה</button>
         <button id="camRetryBtn" type="button" class="hidden py-3 px-4 rounded-xl bg-amber-700 hover:bg-amber-600 text-white text-sm font-semibold">🔁 נסה שוב</button>
         <button id="camShareBtn" type="button" class="hidden py-3 px-4 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-sm">↗ שתף</button>
       </div>
-      <p class="text-[11px] text-slate-500 leading-relaxed">התמונה מוקטנת בטלפון ונשלחת לקריאה בשירות Groq. נשמר רק הטקסט, בהיסטוריה.</p>
+      <p class="text-[11px] text-slate-400 leading-relaxed">התמונה מוקטנת בטלפון ונשלחת לקריאה בשירות Groq. נשמר רק הטקסט, בהיסטוריה.</p>
     </div>
   </div>
 
@@ -429,12 +437,12 @@
         <p id="listenTargetInfo" class="text-xs text-slate-400"></p>
       </div>
       <div class="flex items-center gap-3">
-        <button id="listenStartBtn" type="button" class="flex-1 py-3.5 rounded-xl font-semibold text-base bg-amber-600 hover:bg-amber-500 text-white shadow-md transition">🎧 התחל האזנה</button>
+        <button id="listenStartBtn" type="button" class="flex-1 py-3.5 rounded-xl font-semibold text-base bg-amber-700 hover:bg-amber-600 text-white shadow-md transition">🎧 התחל האזנה</button>
         <div id="listenTimer" dir="ltr" class="min-w-[4.5rem] text-center font-mono text-2xl text-amber-300">3:00</div>
       </div>
       <div id="listenMeter" class="hidden h-2 rounded-full bg-slate-800 overflow-hidden" aria-hidden="true"><div id="listenMeterBar" class="h-full w-0 bg-emerald-500"></div></div>
       <p id="listenStatus" class="text-xs text-slate-400 min-h-[1rem]" aria-live="polite"></p>
-      <div id="listenRows" class="flex-1 min-h-0 overflow-y-auto overscroll-contain flex flex-col gap-2 bg-slate-900/60 border border-slate-800 rounded-2xl p-3">
+      <div id="listenRows" class="flex-1 min-h-[8rem] overflow-y-auto overscroll-contain flex flex-col gap-2 bg-slate-900/60 border border-slate-800 rounded-2xl p-3">
         <p id="listenEmpty" class="text-xs text-slate-400 text-center py-6 leading-relaxed">הניחו את הטלפון קרוב לדוברים ולחצו "התחל האזנה".<br />כל משפט שיזוהה יתורגם ויופיע כאן.</p>
       </div>
       <p id="listenInterim" class="text-xs text-amber-300/90 min-h-[1rem] break-words"></p>
@@ -445,7 +453,7 @@
         <a id="listenDownload" class="hidden px-3 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-sm" download>⬇ שמור הקלטה</a>
         <button id="listenClearBtn" type="button" class="px-3 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-sm">נקה</button>
       </div>
-      <p class="text-[11px] text-slate-500 leading-relaxed">בהקלטה שקטה ההקלטה נשלחת בסוף לתמלול בשירות Groq, ובתרגום חי הדיבור עובר דרך Google. שניהם דורשים אינטרנט. בטלפון נשמר רק הטקסט. השאירו את המסך דלוק והאפליקציה פתוחה. לשיחה שאתם חלק ממנה, להדרכה, להכרזות או לשיחה במקום ציבורי. בישראל האזנה לשיחה פרטית של אחרים בלי הסכמה של אחד מהם אסורה (חוק האזנת סתר), ובחו״ל חל החוק המקומי.</p>
+      <p class="text-[11px] text-slate-400 leading-relaxed">בהקלטה שקטה ההקלטה נשלחת בסוף לתמלול בשירות Groq, ובתרגום חי הדיבור עובר דרך Google. שניהם דורשים אינטרנט. בטלפון נשמר רק הטקסט. השאירו את המסך דלוק והאפליקציה פתוחה. לשיחה שאתם חלק ממנה, להדרכה, להכרזות או לשיחה במקום ציבורי. בישראל האזנה לשיחה פרטית של אחרים בלי הסכמה של אחד מהם אסורה (חוק האזנת סתר), ובחו״ל חל החוק המקומי.</p>
     </div>
   </div>
 
@@ -462,7 +470,7 @@
           <div class="flex flex-col gap-1.5 text-xs">
             <p id="readySummary" class="font-semibold text-sm" aria-live="polite"></p>
             <div id="readyList" class="flex flex-col gap-1"></div>
-            <p class="text-slate-500 leading-relaxed">כדאי להריץ לפני הטיסה, עם השפה של היעד בצד של דובר ב׳.</p>
+            <p class="text-slate-400 leading-relaxed">כדאי להריץ לפני הטיסה, עם השפה של היעד בצד של דובר ב׳.</p>
           </div>
         </div>
       </div>
@@ -508,7 +516,7 @@
         </div>
         <p id="emailStatus" class="text-xs min-h-[1rem]" aria-live="polite"></p>
         <p class="text-xs text-slate-400 leading-relaxed">ללא אימייל המכסה החינמית היא כ-5,000 תווים ביום, ועם אימייל כ-50,000. נשמר במכשיר בלבד ונשלח רק לשירות MyMemory.</p>
-        <p class="text-xs text-slate-500 leading-relaxed">פרטיות: הטקסט לתרגום נשלח לשירותי התרגום (Groq כשיש מפתח, MyMemory, ובגיבוי Google ו-Lingva), וזיהוי הדיבור עובר דרך Google. ההיסטוריה, המועדפים והמלון נשמרים רק בטלפון.</p>
+        <p class="text-xs text-slate-400 leading-relaxed">פרטיות: הטקסט לתרגום נשלח לשירותי התרגום (Groq כשיש מפתח, MyMemory, ובגיבוי Google), וזיהוי הדיבור עובר דרך Google. ההיסטוריה, המועדפים והמלון נשמרים רק בטלפון.</p>
       </div>
 
       <div class="border-t border-slate-800 pt-3 flex flex-col gap-1.5">
@@ -539,7 +547,7 @@
           <input id="optGroqTranslate" type="checkbox" class="mt-1 h-4 w-4 accent-indigo-500" checked />
           <span>להשתמש ב-Groq גם לתרגום <span class="text-slate-400 text-xs">(תרגום טבעי ומדויק יותר, בלי שרת ובלי הרשמה נוספת. אם Groq לא זמין, עוברים לבד לשירותים הרגילים)</span></span>
         </label>
-        <p class="text-xs text-slate-400 leading-relaxed">יוצרים מפתח בחינם: console.groq.com ← API Keys ← Create API Key, ומדביקים כאן. המפתח נשמר רק בטלפון הזה, ומי שיש לו את הקישור לא יכול להשתמש בו. כשהתרגום ב-Groq דלוק, הטקסט לתרגום נשלח ל-Groq.</p>
+        <p class="text-xs text-slate-400 leading-relaxed">יוצרים מפתח בחינם: <bdi dir="ltr">console.groq.com → API Keys → Create API Key</bdi>, ומדביקים כאן. המפתח נשמר רק בטלפון הזה, ומי שיש לו את הקישור לא יכול להשתמש בו. כשהתרגום ב-Groq דלוק, הטקסט לתרגום נשלח ל-Groq.</p>
       </div>
 
       <div class="border-t border-slate-800 pt-3 flex flex-col gap-1.5">
@@ -553,7 +561,7 @@
           <input id="optGeminiAssist" type="checkbox" class="mt-1 h-4 w-4 accent-indigo-500" checked />
           <span>בדיקה אוטומטית עם Gemini <span class="text-slate-400 text-xs">(אחרי כל תרגום לשפה שאינה עברית או אנגלית: בדיקת משמעות עצמאית, תרגום חלופי כשיש חשד, והגייה בעברית ובאותיות לטיניות ליפנית, סינית, תאית, קוריאנית, ערבית, רוסית, הינדית ויוונית)</span></span>
         </label>
-        <p class="text-xs text-slate-400 leading-relaxed">מפתח בחינם: aistudio.google.com ← Get API key. נשמר רק בטלפון הזה. הטקסט המתורגם נשלח ל-Google; לפי התנאים של Google, בשכבה החינמית התוכן עשוי לשמש לשיפור השירותים שלה. אל תתרגם מידע אישי רגיש כשהאפשרות דלוקה. ההגייה משוערת בלבד.</p>
+        <p class="text-xs text-slate-400 leading-relaxed">מפתח בחינם: <bdi dir="ltr">aistudio.google.com → Get API key</bdi>. נשמר רק בטלפון הזה. הטקסט המתורגם נשלח ל-Google; לפי התנאים של Google, בשכבה החינמית התוכן עשוי לשמש לשיפור השירותים שלה. אל תתרגם מידע אישי רגיש כשהאפשרות דלוקה. ההגייה משוערת בלבד.</p>
       </div>
 
       <div class="border-t border-slate-800 pt-3 flex items-center justify-between gap-3">
@@ -599,20 +607,20 @@
   <!-- כתובת עם גרסה לכל קובץ, כדי שהדפדפן לעולם לא יערבב קובץ ישן עם חדש. נכתב אוטומטית ע"י tools/stamp-sw.py -->
   <script type="importmap">
   { "imports": {
-    "./js/app.js": "./js/app.js?v=7df9ee47bf",
-    "./js/languages.js": "./js/languages.js?v=7df9ee47bf",
-    "./js/phrasebook.js": "./js/phrasebook.js?v=7df9ee47bf",
-    "./js/translate.js": "./js/translate.js?v=7df9ee47bf",
-    "./js/speech.js": "./js/speech.js?v=7df9ee47bf",
-    "./js/recorder.js": "./js/recorder.js?v=7df9ee47bf",
-    "./js/transcribe.js": "./js/transcribe.js?v=7df9ee47bf",
-    "./js/vision.js": "./js/vision.js?v=7df9ee47bf",
-    "./js/currency.js": "./js/currency.js?v=7df9ee47bf",
-    "./js/numcheck.js": "./js/numcheck.js?v=7df9ee47bf",
-    "./js/gemini.js": "./js/gemini.js?v=7df9ee47bf",
-    "./js/ui-strings.js": "./js/ui-strings.js?v=7df9ee47bf"
+    "./js/app.js": "./js/app.js?v=653ee42326",
+    "./js/languages.js": "./js/languages.js?v=653ee42326",
+    "./js/phrasebook.js": "./js/phrasebook.js?v=653ee42326",
+    "./js/translate.js": "./js/translate.js?v=653ee42326",
+    "./js/speech.js": "./js/speech.js?v=653ee42326",
+    "./js/recorder.js": "./js/recorder.js?v=653ee42326",
+    "./js/transcribe.js": "./js/transcribe.js?v=653ee42326",
+    "./js/vision.js": "./js/vision.js?v=653ee42326",
+    "./js/currency.js": "./js/currency.js?v=653ee42326",
+    "./js/numcheck.js": "./js/numcheck.js?v=653ee42326",
+    "./js/gemini.js": "./js/gemini.js?v=653ee42326",
+    "./js/ui-strings.js": "./js/ui-strings.js?v=653ee42326"
   } }
   </script>
-  <script type="module" src="js/app.js?v=7df9ee47bf"></script>
+  <script type="module" src="js/app.js?v=653ee42326"></script>
 </body>
 </html>

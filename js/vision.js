@@ -1,6 +1,6 @@
 // צילום ותרגום: קריאת טקסט מתמונה (שלט, תפריט, הודעה) ותרגום, עם מודל הראייה של Groq.
 // משתמש באותו מפתח Groq האישי שנשמר בטלפון.
-import { getGroqKey, GROQ_BASE } from './transcribe.js';
+import { getGroqKey, GROQ_BASE, fetchWithTimeout } from './transcribe.js';
 
 // Groq מחליפה מודלים מדי פעם (Llama 4 Scout הושבת ב-17.7.2026, Qwen 3.6 ב-14.9.2026). לכן לא נועלים שם אחד:
 // בודקים מול Groq אילו מודלים קיימים עכשיו, ובוחרים לפי הסדר. מודל שהחזיר "לא קיים" מדולג.
@@ -95,7 +95,7 @@ function promptFor(targetKey) {
     '{"language":"<ISO 639-1 code of the main language of the text>",',
     ' "original":"<the text exactly as written in the image, keep line breaks>",',
     ` "translation":"<a faithful, natural translation into ${target}, keep line breaks and keep names, numbers and prices>",`,
-    ' "prices":[{"amount":<number>,"currency":"<ISO 4217 code, inferred from symbols or the country if needed, or empty>","text":"<the price as written>"}],',
+    ` "prices":[{"amount":<number>,"currency":"<ISO 4217 code, inferred from symbols or the country if needed, or empty>","text":"<the price as written>","item":"<what this price is for, in a few words in ${target}, or empty>"}],`,
     ` "note":"<one short sentence in ${target} only if something is unclear, cut off or there is no text; otherwise empty>"}`,
     `If the text is already in ${target}, put it in both "original" and "translation".`,
     'If there is no readable text, return empty "original" and "translation" and explain in "note".'
@@ -114,7 +114,7 @@ export function parseVisionReply(content) {
         original: String(d.original || '').trim(),
         translation: String(d.translation || '').trim(),
         prices: Array.isArray(d.prices) ? d.prices.filter(p => p && Number.isFinite(Number(p.amount)) && Number(p.amount) > 0)
-          .map(p => ({ amount: Number(p.amount), currency: String(p.currency || '').trim(), text: String(p.text || '').trim() })) : [],
+          .map(p => ({ amount: Number(p.amount), currency: String(p.currency || '').trim(), text: String(p.text || '').trim(), item: String(p.item || '').trim().slice(0, 60) })) : [],
         note: String(d.note || '').trim()
       };
     } catch { /* נופלים לטקסט חופשי */ }
@@ -142,17 +142,18 @@ export async function readAndTranslate(dataUrl, targetKey, { signal } = {}) {
       messages: [{ role: 'user', content: [{ type: 'text', text: promptFor(targetKey) }, { type: 'image_url', image_url: { url: dataUrl } }] }]
     };
     if (jsonMode) body.response_format = { type: 'json_object' };
-    let res;
+    let res, text;
     try {
-      res = await fetch(`${GROQ_BASE}/chat/completions`, {
-        method: 'POST', signal, referrerPolicy: 'no-referrer',
+      ({ res, text } = await fetchWithTimeout(`${GROQ_BASE}/chat/completions`, {
+        method: 'POST', referrerPolicy: 'no-referrer',
         headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' },
         body: JSON.stringify(body)
-      });
-    } catch {
-      throw Object.assign(new Error(signal && signal.aborted ? 'בוטל.' : 'אין חיבור לשירות. התמונה נשמרה, אפשר לנסות שוב.'), { code: 'network' });
+      }, 35000, signal));
+    } catch (err) {
+      throw Object.assign(new Error(signal && signal.aborted ? 'בוטל.' : err.code === 'timeout'
+        ? 'קריאת התמונה לוקחת יותר מדי זמן (הרשת חלשה). התמונה שמורה, אפשר לנסות שוב.'
+        : 'אין חיבור לשירות. התמונה שמורה, אפשר לנסות שוב.'), { code: err.code === 'timeout' ? 'timeout' : 'network' });
     }
-    const text = await res.text().catch(() => '');
     if (!res.ok) { const x = visionError(res.status, text); throw Object.assign(new Error(x.text), { code: x.code, status: res.status, detail: x.msg }); }
     let d;
     try { d = JSON.parse(text); } catch { throw Object.assign(new Error('תשובה לא צפויה מהשירות.'), { code: 'bad' }); }

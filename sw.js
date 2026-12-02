@@ -3,7 +3,7 @@
 // כשיש גרסה חדשה באתר, הדפדפן מוריד אותה ברקע בשלמותה, והיא נכנסת לפעולה בפתיחה הבאה.
 // בקשות לשירותי התרגום (דומיין אחר) לא נוגעים בהן.
 // VERSION מחושב אוטומטית מתוכן הקבצים: python3 tools/stamp-sw.py
-const VERSION = 'tvt-7df9ee47bf';
+const VERSION = 'tvt-653ee42326';
 const ASSETS = [
   './', './index.html', './manifest.json', './css/styles.css',
   './js/app.js', './js/languages.js', './js/phrasebook.js', './js/translate.js', './js/speech.js', './js/ui-strings.js', './js/recorder.js', './js/transcribe.js', './js/vision.js', './js/currency.js', './js/numcheck.js', './js/gemini.js',
@@ -11,10 +11,16 @@ const ASSETS = [
 ];
 
 self.addEventListener('install', e => {
-  // cache:'reload' עוקף את המטמון של הדפדפן, כדי לא לשמור עותק ישן של GitHub Pages
+  // cache:'reload' עוקף את המטמון של הדפדפן. ?v= עוקף גם את המטמון של GitHub Pages (עד 10 דקות אחרי העלאה),
+  // כדי שגרסה חדשה לא תישמר עם קבצים ישנים. הקובץ נשמר תחת הכתובת הרגילה שלו.
+  const v = VERSION.slice(4);
   e.waitUntil(
     caches.open(VERSION)
-      .then(c => c.addAll(ASSETS.map(u => new Request(u, { cache: 'reload' }))))
+      .then(c => Promise.all(ASSETS.map(async u => {
+        const res = await fetch(new Request(`${u}${u.includes('?') ? '&' : '?'}v=${v}`, { cache: 'reload' }));
+        if (!res.ok) throw new Error(`${u}: ${res.status}`);
+        await c.put(u, res);
+      })))
       .then(() => self.skipWaiting())
   );
 });

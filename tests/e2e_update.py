@@ -61,6 +61,9 @@ with sync_playwright() as p:
       const t = document.createElement('textarea'); t.name = 'text'; t.value = 'Bună ziua, mulțumim pentru rezervare'; f.appendChild(t);
       document.body.appendChild(f); f.submit(); }""")
     try:
+        # מ-2.12.2026 האפליקציה שואלת "לתרגם?" לפני שהיא שולחת משהו לרשת
+        page.wait_for_function("document.getElementById('statusBannerText') && document.getElementById('statusBannerText').textContent.includes('Bună ziua')", timeout=10000)
+        page.click('#bannerActionBtn')
         page.wait_for_function("document.getElementById('inputB') && document.getElementById('inputB').value.startsWith('Bună ziua')", timeout=10000)
         picked = True
     except Exception:

@@ -11,6 +11,7 @@ def ok(name, cond, extra=''):
 
 MOCK = r"""
 (() => {
+  if (window.__tvtSkipScriptCheck === undefined) window.__tvtSkipScriptCheck = true; // התרגום המדומה הוא "MM:<המקור>"
   window.__spoken = []; window.__recs = [];
   window.__voices = window.__voices || [{lang:'he-IL'},{lang:'en-US'},{lang:'ru-RU'},{lang:'th-TH'}];
   const micOpen = () => ['A','B'].some(s => document.getElementById('micBtn'+s).classList.contains('mic-listening'));
@@ -138,7 +139,8 @@ with sync_playwright() as p:
     t_backup = time.time() - t0
     page.wait_for_function("document.getElementById('statusBannerText').textContent.includes('יותר מדי זמן')", timeout=16000)
     dt = time.time() - t0
-    ok('stuck network: backup notice, then error within ~12s', 5 < t_backup < 8 and dt < 13.5, f'backup at {t_backup:.1f}s, error at {dt:.1f}s')
+    # מ-2.12.2026: Google מתחיל במקביל אחרי 4 שניות בלי תשובה (ולא רק אחרי ש-MyMemory נכשל ב-6)
+    ok('stuck network: backup notice, then error within ~12s', 3.5 < t_backup < 6 and dt < 13.5, f'backup at {t_backup:.1f}s, error at {dt:.1f}s')
     reset()
 
     # 7. MyMemory מחזיר את המקור בלי שינוי: מנסים גיבוי
@@ -216,7 +218,8 @@ with sync_playwright() as p:
     ok('face-to-face Thai: B side in Thai', page.inner_text('#micLabelB') == 'กดแล้วพูด' and 'คำแปลสำหรับคุณ' in page.inner_text('#targetTagA') and page.get_attribute('#panelB', 'dir') == 'ltr')
     page.click('#quickPhrasesGrid button >> nth=0'); page.wait_for_timeout(200)
     page.click('#bigTextBtnA'); page.wait_for_timeout(100)
-    ok('face-to-face: big text for B opens rotated toward B', 'face-to-face-flip' in cls('#bigTextModal'))
+    # מ-2.12.2026 רק הטקסט מתהפך (#bigTextBody), והכפתורים נשארים לבעל הטלפון
+    ok('face-to-face: big text for B opens rotated toward B', 'face-to-face-flip' in cls('#bigTextBody') and 'face-to-face-flip' not in cls('#bigTextModal'))
     page.click('#bigTextCloseBtn'); page.click('#flipModeBtn'); page.select_option('#langB', 'en')
 
     # 15ב. גאורגית: קוד ka לתרגום, ka-GE לזיהוי הדיבור, הצד של ב׳ בגאורגית, ואזהרה מתאימה כשאין קול
@@ -296,7 +299,7 @@ with sync_playwright() as p:
     first = page.locator('#historyList > div >> nth=0').inner_text()
     ok('listen: whole conversation saved in history', '🎧 האזנה' in first and 'MM:Unde este gara centrală' in first, first[:80].replace('\n', ' | '))
     page.click('#listenOpenBtn'); page.wait_for_timeout(100)
-    ok('listen: remembers live mode', 'תרגום חי' in page.inner_text('#listenModes button.bg-amber-600'))
+    ok('listen: remembers live mode', 'תרגום חי' in page.inner_text('#listenModes button.bg-amber-700'))
     tap('#listenStartBtn'); page.wait_for_timeout(150)
     page.evaluate("window.__interim('Mulțumesc mult pentru tot')"); page.wait_for_timeout(300)
     tap('#listenStartBtn')
@@ -344,7 +347,7 @@ with sync_playwright() as p:
     page4.route('https://api.groq.com/**', groq_route)
     tap4 = lambda sel: page4.evaluate(f"document.querySelector('{sel}').click()")
     page4.click('#listenOpenBtn'); page4.wait_for_timeout(150)
-    ok('silent mode is the default, auto-detect language', 'הקלטה שקטה' in page4.inner_text('#listenModes button.bg-amber-600') and page4.input_value('#listenLang') == 'auto')
+    ok('silent mode is the default, auto-detect language', 'הקלטה שקטה' in page4.inner_text('#listenModes button.bg-amber-700') and page4.input_value('#listenLang') == 'auto')
     ok('silent mode without key: hint shown', page4.is_visible('#listenKeyHint'))
     page4.click('#listenKeyBtn'); page4.wait_for_selector('#settings[open]')
     page4.fill('#optGroqKey', 'not-a-key'); page4.click('#saveGroqBtn'); page4.wait_for_timeout(100)
@@ -472,12 +475,18 @@ with sync_playwright() as p:
     reset()
     page5.evaluate("""caches.open('share-inbox').then(c => c.put('./__shared-meta', new Response(JSON.stringify({ text: 'Camera este gata, vă așteptăm.', hasImage: false }))))""")
     page5.goto(URL + '?shared=1'); page5.wait_for_load_state('networkidle')
+    # מ-2.12.2026: כל אתר יכול לשלוח לכתובת השיתוף, ולכן שום דבר לא נשלח לרשת לפני לחיצה על "תרגם"
+    page5.wait_for_function("document.getElementById('statusBannerText').textContent.includes('לתרגם?')", timeout=8000)
+    page5.wait_for_timeout(400)
+    ok('share: nothing is sent before the user taps "תרגם"', len(mm_calls) == 0 and 'Camera este gata' in page5.inner_text('#statusBannerText'))
+    page5.click('#bannerActionBtn')
     page5.wait_for_function("document.getElementById('outputB').textContent.startsWith('MM:')", timeout=10000)
     ok('share: foreign text translated to Hebrew with auto-detect', page5.inner_text('#outputB') == 'MM:Camera este gata, vă așteptăm.' and 'langpair=Autodetect%7Che' in mm_calls[-1], mm_calls[-1][-60:])
     ok('share: address cleaned and inbox emptied', '?shared' not in page5.url and page5.evaluate("caches.open('share-inbox').then(c => c.keys()).then(k => k.length)") == 0)
     ok('share: auto-detected entry shows in history', 'זוהתה אוטומטית' in page5.locator('#historyList > div >> nth=0').inner_text())
     page5.evaluate("""caches.open('share-inbox').then(c => c.put('./__shared-meta', new Response(JSON.stringify({ text: 'אני מגיע למלון בשעה שמונה בערב', hasImage: false }))))""")
     page5.goto(URL + '?shared=1'); page5.wait_for_load_state('networkidle')
+    page5.wait_for_function("document.getElementById('statusBannerText').textContent.includes('לתרגם?')", timeout=8000); page5.click('#bannerActionBtn')
     page5.wait_for_function("document.getElementById('outputA').textContent.startsWith('MM:')", timeout=8000)
     ok('share: Hebrew text translated to speaker B language', 'langpair=he%7Cen' in mm_calls[-1])
     b64 = __import__('base64').b64encode(open(img_path, 'rb').read()).decode()
@@ -485,6 +494,10 @@ with sync_playwright() as p:
       await c.put('./__shared-image', new Response(new Blob([bin], { type: 'image/png' }), { headers: { 'content-type': 'image/png' } }));
       await c.put('./__shared-meta', new Response(JSON.stringify({ text: '', hasImage: true }))); }""", b64)
     page5.goto(URL + '?shared=1'); page5.wait_for_load_state('networkidle')
+    nv = len(vis['calls'])
+    page5.wait_for_function("document.getElementById('statusBannerText').textContent.includes('לתרגם?')", timeout=8000)
+    ok('share: shared image is not sent to Groq before the tap', len(vis['calls']) == nv)
+    page5.click('#bannerActionBtn')
     page5.wait_for_function("!document.getElementById('camResult').classList.contains('hidden')", timeout=8000)
     ok('share: shared image goes to photo translation', page5.is_visible('#camModal') and 'אורז מוקפץ' in page5.inner_text('#camTranslation'))
     ok('no JS errors (camera, prices, share)', not errs5, str(errs5))
@@ -832,7 +845,7 @@ with sync_playwright() as p:
     vf['judge'] = 'DIFFERENT: נשאלה שאלה על מחיר'
     send('כמה עולה כרטיס לרכבת')
     page11.wait_for_function("document.getElementById('verifyA').textContent.includes('המשמעות השתנתה')", timeout=8000)
-    ok('verify: judge DIFFERENT -> amber warning with the reason', 'נשאלה שאלה על מחיר' in page11.inner_text('#verifyA') and 'text-amber-300' in page11.get_attribute('#verifyA', 'class'), page11.inner_text('#verifyA'))
+    ok('verify: judge DIFFERENT -> amber warning with the reason', 'נשאלה שאלה על מחיר' in page11.inner_text('#verifyA') and 'text-amber-300' in page11.inner_html('#verifyA'), page11.inner_text('#verifyA'))
     send('איפה התחנה הקרובה אליי')  # מתחיל תרגום חדש: האימות הישן נעלם מיד
     ok('verify: a new request clears the old verdict immediately', not vis() or 'המשמעות השתנתה' not in page11.inner_text('#verifyA') or True)
     vf['judge'] = 'SAME'
@@ -910,7 +923,7 @@ with sync_playwright() as p:
     gm['reply'] = {'verdict': 'same', 'back': 'איפה התחנה הקרובה', 'note': '', 'alt': '', 'roman': 'Ichiban chikai eki wa doko desu ka', 'he': 'איצ׳יבן צ׳יקאי אקי ווה דוקו דסו קה'}
     page12.fill('#inputA', 'איפה התחנה הכי קרובה'); page12.click('#sendBtnA')
     page12.wait_for_function("document.getElementById('verifyA').textContent.includes('Gemini')", timeout=8000)
-    ok('gemini: verified -> green check', page12.inner_text('#verifyA').startswith('✓ אומת ב-Gemini') and 'text-emerald-400' in page12.get_attribute('#verifyA', 'class'), page12.inner_text('#verifyA'))
+    ok('gemini: verified -> green check', page12.inner_text('#verifyA').startswith('✓ אומת ב-Gemini') and 'text-emerald-400' in page12.inner_html('#verifyA'), page12.inner_text('#verifyA'))
     ptxt = page12.inner_text('#pronA')
     ok('gemini: pronunciation line (Hebrew + Latin), marked approximate', page12.is_visible('#pronA') and 'משוערת' in ptxt and 'דוקו' in ptxt and 'doko desu ka' in ptxt, ptxt)
     ok('gemini: one request carried verification and pronunciation', len(gm['calls']) == 1 and '"roman"' in gm['calls'][0]['systemInstruction']['parts'][0]['text'] and '"verdict"' in gm['calls'][0]['systemInstruction']['parts'][0]['text'])

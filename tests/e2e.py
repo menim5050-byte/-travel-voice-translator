@@ -7,6 +7,7 @@ def ok(name, cond, extra=''):
 
 MOCK = """
 (() => {
+  window.__tvtSkipScriptCheck = true; // התרגום המדומה הוא "MM:<המקור>"
   window.__spoken=[];
   const synth={speaking:false,pending:false,
     getVoices(){return [{lang:'he-IL'},{lang:'en-US'},{lang:'ru-RU'}];},
@@ -81,22 +82,23 @@ with sync_playwright() as p:
     page.fill('#inputA','איפה אפשר לאכול ארוחת ערב טובה'); page.click('#sendBtnA'); page.wait_for_timeout(300)
     ok('cache avoids repeat network call', len(mm_calls)==n+1, f'{len(mm_calls)-n} calls')
 
-    # מכסה נגמרה -> Lingva עם iw
-    mode['mm']='quota'; lingva_calls.clear()
+    # מכסה נגמרה -> Google עם iw (Lingva הוסר: כל השרתים שלו מתים)
+    mode['mm']='quota'; mode['google']='ok'; lingva_calls.clear(); google_calls.clear()
     page.fill('#inputA','איפה אפשר לקנות מתנות לילדים'); page.click('#sendBtnA')
-    page.wait_for_function("document.getElementById('outputA').textContent==='LG:ok'")
-    ok('fallback to Lingva on quota', len(lingva_calls)>=1)
-    ok('Lingva uses iw for Hebrew', '/api/v1/iw/en/' in lingva_calls[0], lingva_calls[0][:60])
+    page.wait_for_function("document.getElementById('outputA').textContent==='GG:ok'")
+    ok('fallback to Google on quota', len(google_calls)>=1)
+    ok('Google uses iw for Hebrew', 'sl=iw&tl=en' in google_calls[0], google_calls[0][:90])
+    ok('Lingva is no longer called', len(lingva_calls)==0)
     ok('quota pauses MyMemory', page.evaluate("!!localStorage.getItem('tvt_mm_skip')"))
-    n=len(mm_calls); mode['google']='ok'; mode['lingva']='fail'
+    n=len(mm_calls)
     page.fill('#inputA','משפט חדש בזמן שהמכסה נגמרה'); page.click('#sendBtnA')
     page.wait_for_function("document.getElementById('outputA').textContent==='GG:ok'")
     ok('paused MyMemory skipped, Google backup used', len(mm_calls)==n and 'sl=iw&tl=en' in google_calls[-1], google_calls[-1][:90])
-    mode['google']='fail'; mode['lingva']='ok'
+    mode['google']='fail'
     page.evaluate("localStorage.removeItem('tvt_mm_skip')")
 
     # כולם נפלו
-    mode['mm']='fail'; mode['lingva']='fail'
+    mode['mm']='fail'; mode['google']='fail'
     page.fill('#inputA','משפט שלא נשמר ולא בשיחון בכלל'); page.click('#sendBtnA')
     page.wait_for_function("!document.getElementById('statusBanner').classList.contains('hidden') && document.getElementById('statusBannerText').textContent.includes('לא זמינים')", timeout=15000)
     ok('error banner when all providers fail','לא זמינים' in page.inner_text('#statusBannerText'))
