@@ -71,11 +71,36 @@ const lettersOf = s => String(s || '').match(/\p{L}/gu) || [];
 const shareIn = (chars, script) => (chars.length ? chars.filter(c => SCRIPT_RE[script].test(c)).length / chars.length : null);
 const flat = s => String(s || '').trim().toLowerCase().replace(/[\s.!?؟,،。！？"'“”«»]+/g, ' ').trim();
 const wordCount = s => (flat(s) ? flat(s).split(' ').length : 0);
+// מילות נימוס ושיחה נפוצות אינן שם גם כשהן מתחילות באות גדולה ("Thank You", "Hello")
+const COMMON_WORDS = new Set(['thank', 'thanks', 'you', 'hello', 'hi', 'please', 'sorry', 'yes', 'no', 'bye', 'goodbye', 'good', 'morning', 'evening', 'night', 'excuse', 'me']);
 // שם, מותג או כתובת: רוב המילים (של 2 תווים ומעלה) מתחילות באות גדולה או בספרה (Hilton Garden Inn, Strada Lipscani 12, iPhone 15)
 function nameLike(s) {
-  const w = String(s || '').trim().split(/[\s,]+/).filter(x => x.length >= 2);
+  const w = String(s || '').trim().split(/[\s,]+/).map(x => x.replace(/[.!?؟:;"'“”«»()]+$/u, '')).filter(x => x.length >= 2);
   if (!w.length) return false;
-  return w.filter(x => /^[\p{Lu}\d]/u.test(x) || /^\p{Ll}\p{Lu}/u.test(x)).length / w.length >= 0.6;
+  const named = x => !COMMON_WORDS.has(x.toLowerCase()) && (/^[\p{Lu}\d]/u.test(x) || /^\p{Ll}\p{Lu}/u.test(x));
+  return w.filter(named).length / w.length >= 0.6;
+}
+const latinShare = s => shareIn(lettersOf(s), 'latin');
+
+/** איזה חלק מהאותיות בטקסט כתוב בכתב של השפה (0..1), או null כשיש פחות משתי אותיות. */
+export function scriptShare(text, lang) {
+  if (!Object.prototype.hasOwnProperty.call(LANGUAGES, lang)) return null;
+  const all = lettersOf(text);
+  return all.length < 2 ? null : shareIn(all, scriptOf(lang));
+}
+
+/**
+ * האם טקסט כתוב בכתב של שפת היעד (כשאין מקור להשוואה, למשל תשובה חופשית של מודל הצילום).
+ * מחזיר null כשיש פחות משתי אותיות (מספרים בלבד). בשפה שאינה לטינית לא סופרים אותיות לטיניות (שמות ומותגים),
+ * אלא אם כל הטקסט לטיני.
+ */
+export function inTargetScript(text, to) {
+  if (!Object.prototype.hasOwnProperty.call(LANGUAGES, to)) return null;
+  const all = lettersOf(text);
+  if (all.length < 2) return null;
+  const tScript = scriptOf(to);
+  const pool = tScript === 'latin' ? all : all.filter(c => !SCRIPT_RE.latin.test(c));
+  return (pool.length ? shareIn(pool, tScript) : 0) >= 0.5;
 }
 
 /**
@@ -91,9 +116,13 @@ export function looksUntranslated(src, out, from, to) {
   const tScript = scriptOf(to);
   const fScript = Object.prototype.hasOwnProperty.call(LANGUAGES, from) ? scriptOf(from) : null;
   const echo = flat(src) === flat(out);
-  // אותו כתב (למשל אנגלית ורומנית): אפשר לזהות רק משפט שחזר כמו שהוא. שם של מילה או שתיים חוזר בצדק.
-  if (fScript === tScript) return echo && wordCount(src) >= 3 && !nameLike(src);
-  if (echo && fScript === 'latin') return wordCount(src) >= 3 && !nameLike(src); // שם או כתובת חוזרים בצדק, משפט שלם לא
+  // אותו כתב (למשל אנגלית ורומנית): טקסט שחזר כמו שהוא מזוהה רק כשזה משפט שלם, כי שם של מילה או שתיים חוזר בצדק.
+  // תרגום שאינו חוזר נבדק בהמשך לפי הכתב, כדי לתפוס שפה אחרת לגמרי (רוסית במקום רומנית).
+  if (fScript === tScript && echo) return wordCount(src) >= 3 && !nameLike(src);
+  // טקסט לטיני שחזר כמו שהוא לשפה בכתב אחר (אנגלית ← גאורגית): שם, מותג, כתובת ומספר חוזרים בצדק,
+  // אבל מילים רגילות ("Thank you") לא, גם כשהן רק שתיים. (מקור לא ידוע שרובו לטיני נבדק באותו אופן.)
+  const latinSrc = fScript === 'latin' || (fScript === null && (latinShare(src) || 0) >= 0.7);
+  if (echo && latinSrc && tScript !== 'latin') return !nameLike(src);
   // כשאף אחת מהשפות לא לטינית, אותיות לטיניות בתרגום הן שמות ומותגים, ולא נספרות.
   // כשאחת מהן לטינית, לא סופרים רצפים לטיניים שהועתקו מהמקור (Hotel Gracery, Wi-Fi), גם כשהם צמודים
   // לתחילית בעברית ("ל-Rustaveli", "בVisa") או בשפה בלי רווחים ("Starbucks在哪里").

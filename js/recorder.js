@@ -14,7 +14,8 @@ export const extFor = mime => (/ogg/.test(mime) ? 'ogg' : /mp4|aac|m4a/.test(mim
 
 /**
  * מתחיל להקליט. onLevel(0..1) נקרא כמה פעמים בשנייה לתצוגת עוצמה.
- * מחזיר { stop(): Promise<Blob>, cancel(), mime }. זורק שגיאה עם code: 'not-allowed' | 'no-mic' | 'unsupported'.
+ * מחזיר { stop(): Promise<Blob>, cancel(), mime, metered }. זורק שגיאה עם code: 'not-allowed' | 'no-mic' | 'unsupported' | 'start-failed'.
+ * אם יצירת ההקלטה או ההפעלה שלה נכשלות, כל ערוצי המיקרופון, הטיימרים ומשאבי השמע משתחררים לפני שהשגיאה נזרקת.
  */
 export async function startRecording({ onLevel } = {}) {
   if (!recorderSupported()) { const e = new Error('unsupported'); e.code = 'unsupported'; throw e; }
@@ -29,13 +30,30 @@ export async function startRecording({ onLevel } = {}) {
     throw e;
   }
 
+  let ctx = null, meterTimer = null, released = false;
+  const release = () => {
+    if (released) return;
+    released = true;
+    clearInterval(meterTimer);
+    try { stream.getTracks().forEach(t => t.stop()); } catch { /* ignore */ }
+    try { if (ctx && ctx.state !== 'closed') ctx.close(); } catch { /* ignore */ }
+  };
+
   const mime = pickMime();
-  const rec = new MediaRecorder(stream, mime ? { mimeType: mime, audioBitsPerSecond: 32000 } : undefined);
+  let rec;
+  try {
+    // אם סוג הקובץ המועדף נדחה, מנסים בלי לבחור סוג
+    try { rec = new MediaRecorder(stream, mime ? { mimeType: mime, audioBitsPerSecond: 32000 } : undefined); }
+    catch (first) { if (!mime) throw first; rec = new MediaRecorder(stream); }
+  } catch (err) {
+    release();
+    throw Object.assign(new Error((err && err.message) || 'recorder'), { code: 'start-failed' });
+  }
   const chunks = [];
   rec.ondataavailable = ev => { if (ev.data && ev.data.size) chunks.push(ev.data); };
 
   // מד עוצמה, כדי לראות שההקלטה קולטת
-  let ctx = null, meterTimer = null;
+  let metered = false;
   try {
     const AC = window.AudioContext || window.webkitAudioContext;
     if (AC && onLevel) {
@@ -51,24 +69,30 @@ export async function startRecording({ onLevel } = {}) {
         for (let i = 0; i < buf.length; i++) peak = Math.max(peak, Math.abs(buf[i] - 128));
         onLevel(Math.min(1, peak / 90));
       }, 120);
+      metered = true;
     }
-  } catch { /* בלי מד עוצמה */ }
+  } catch { clearInterval(meterTimer); meterTimer = null; try { if (ctx) ctx.close(); } catch { /* ignore */ } ctx = null; /* בלי מד עוצמה */ }
 
-  const release = () => {
-    clearInterval(meterTimer);
-    try { stream.getTracks().forEach(t => t.stop()); } catch { /* ignore */ }
-    try { if (ctx) ctx.close(); } catch { /* ignore */ }
-  };
-
-  rec.start(1000); // חלק כל שנייה, כדי שלא יאבד כלום אם משהו נעצר
+  try {
+    rec.start(1000); // חלק כל שנייה, כדי שלא יאבד כלום אם משהו נעצר
+  } catch (err) {
+    release();
+    throw Object.assign(new Error((err && err.message) || 'recorder'), { code: 'start-failed' });
+  }
   let stopped = false;
+  const blobOf = () => new Blob(chunks, { type: rec.mimeType || mime || 'audio/webm' });
   return {
     mime: rec.mimeType || mime || 'audio/webm',
+    metered,
     stop: () => new Promise(resolve => {
-      if (stopped) { resolve(new Blob(chunks, { type: rec.mimeType || mime || 'audio/webm' })); return; }
+      if (stopped) { release(); resolve(blobOf()); return; }
       stopped = true;
-      const done = () => { release(); resolve(new Blob(chunks, { type: rec.mimeType || mime || 'audio/webm' })); };
+      let settled = false;
+      const done = () => { if (settled) return; settled = true; clearTimeout(guard); release(); resolve(blobOf()); };
+      // אם onstop לא מגיע (דפדפן שנתקע), לא נשארים עם מיקרופון פתוח
+      const guard = setTimeout(done, 3000);
       rec.onstop = done;
+      rec.onerror = done;
       try { if (rec.state !== 'inactive') rec.stop(); else done(); } catch { done(); }
     }),
     cancel: () => { stopped = true; try { rec.onstop = null; if (rec.state !== 'inactive') rec.stop(); } catch { /* ignore */ } release(); }
@@ -122,24 +146,27 @@ export function createUtteranceDetector({ silenceMs = 1800, noSpeechMs = 8000, m
 
 /**
  * מקליט משפט אחד בשקט ומזהה לבד מתי הדובר סיים (לפי עוצמת הקול).
- * מחזיר { stop(), cancel(), done } כאשר done מתממש ל-{ blob, hadSpeech, maybeSpeech, reason, ms }.
+ * מחזיר { stop(), cancel(), done } כאשר done מתממש ל-{ blob, hadSpeech, maybeSpeech, metered, reason, ms }.
  * reason: 'silence' (הדובר סיים), 'short' (מילה קצרה ושקט), 'user' (לחיצה), 'no-speech' (לא דיברו), 'max', 'cancel'.
+ * התקרה של maxMs נאכפת בטיימר עצמאי שמתחיל עם ההקלטה, ולכן ההקלטה נעצרת גם כשמד העוצמה לא התחיל (metered=false).
  */
 export async function recordUtterance({ onLevel, onSpeech, silenceMs = 1800, noSpeechMs = 8000, maxMs = 30000 } = {}) {
   let finished = false;
   const det = createUtteranceDetector({ silenceMs, noSpeechMs, maxMs });
-  const startedAt = Date.now();
+  let startedAt = Date.now();
   let resolveDone;
   const done = new Promise(r => { resolveDone = r; });
-  let rec = null;
+  let rec = null, maxTimer = null, gotLevel = false;
   const finish = async reason => {
     if (finished) return;
     finished = true;
+    clearTimeout(maxTimer);
     const blob = rec ? await rec.stop() : null;
-    resolveDone({ ...det.state(), blob, reason, ms: Date.now() - startedAt });
+    resolveDone({ ...det.state(), metered: gotLevel, blob, reason, ms: Date.now() - startedAt });
   };
   rec = await startRecording({
     onLevel: v => {
+      gotLevel = true;
       if (onLevel) onLevel(v);
       if (finished) return;
       const ev = det.push(v, Date.now() - startedAt);
@@ -148,9 +175,17 @@ export async function recordUtterance({ onLevel, onSpeech, silenceMs = 1800, noS
       else finish(ev.reason);
     }
   });
+  startedAt = Date.now();
+  maxTimer = setTimeout(() => finish('max'), maxMs);
   return {
     stop: () => finish('user'),
-    cancel: () => { if (finished) return; finished = true; rec.cancel(); resolveDone({ ...det.state(), blob: null, reason: 'cancel', ms: Date.now() - startedAt }); },
+    cancel: () => {
+      if (finished) return;
+      finished = true;
+      clearTimeout(maxTimer);
+      rec.cancel();
+      resolveDone({ ...det.state(), metered: gotLevel, blob: null, reason: 'cancel', ms: Date.now() - startedAt });
+    },
     done
   };
 }

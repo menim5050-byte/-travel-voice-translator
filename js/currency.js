@@ -3,7 +3,28 @@
 const KEY = 'tvt_fx';
 const MAX_AGE_MS = 12 * 60 * 60 * 1000;
 
-export const RATES_CREDIT = { label: 'ExchangeRate-API', url: 'https://www.exchangerate-api.com' };
+// הקרדיט והתאריך מוצגים לפי הספק שממנו הגיע השער בפועל
+export const RATE_PROVIDERS = {
+  er: { label: 'ExchangeRate-API', url: 'https://www.exchangerate-api.com' },
+  ecb: { label: 'Frankfurter (הבנק המרכזי האירופי)', url: 'https://www.frankfurter.app' }
+};
+export const RATES_CREDIT = RATE_PROVIDERS.er; // לתאימות
+const DAY = 24 * 60 * 60 * 1000;
+
+/**
+ * פרטי השער להצגה: { provider, asOf (Date או null), stale, reason }.
+ * asOf = התאריך שהספק מסר (ולא שעת ההורדה). stale = השער מלפני יותר מ-4 ימים לפי הספק,
+ * או שלא הצלחנו לרענן אותו יותר מיממה (בלי חיבור). 4 ימים: שערי ה-ECB לא מתעדכנים בסופי שבוע ובחגים.
+ */
+export function rateInfo(rates, now = Date.now()) {
+  if (!rates) return null;
+  const provider = RATE_PROVIDERS[rates.source] || null;
+  let asOf = null;
+  if (rates.updated) { const d = new Date(/^\d{4}-\d{2}-\d{2}$/.test(rates.updated) ? rates.updated + 'T12:00:00Z' : rates.updated); if (!isNaN(d)) asOf = d; }
+  const oldProvider = asOf ? now - asOf.getTime() > 4 * DAY : false;
+  const notRefreshed = now - rates.ts > DAY;
+  return { provider, asOf, stale: oldProvider || notRefreshed, reason: notRefreshed ? 'offline' : oldProvider ? 'old' : '' };
+}
 
 function load() { try { const d = JSON.parse(localStorage.getItem(KEY) || 'null'); return d && d.rates && d.ts ? d : null; } catch { return null; } }
 function save(d) { try { localStorage.setItem(KEY, JSON.stringify(d)); } catch { /* ignore */ } }

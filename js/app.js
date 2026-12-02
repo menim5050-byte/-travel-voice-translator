@@ -1,6 +1,6 @@
-import { LANGUAGES } from './languages.js';
+import { LANGUAGES, looksUntranslated, inTargetScript, scriptOf, scriptShare } from './languages.js';
 import { PHRASES, CATEGORY_LABELS, HOTEL_TEMPLATE } from './phrasebook.js';
-import { translate, getEmail, setEmail, clearCache, cacheSize, isLang, getServer, setServer, testServer, normalizeServerUrl, lastServerError, groqTranslateOn, setGroqTranslate, translateBatch, probeTranslator, verifyTranslation, lastGroqTranslateError, offlineMessage, preparePhrases, preparedCount, hasPhrasebook } from './translate.js';
+import { translate, getEmail, setEmail, clearCache, cacheSize, isLang, getServer, setServer, testServer, normalizeServerUrl, lastServerError, groqTranslateOn, setGroqTranslate, translateBatch, probeTranslator, verifyTranslation, ENGINE_NAMES, splitShared, lastGroqTranslateError, offlineMessage, preparePhrases, preparedCount, hasPhrasebook } from './translate.js';
 import { speak, stopSpeaking, listen, listenLoop, unlockAudio, hasVoice, voicesLoaded, speechSupport, isSpeaking } from './speech.js';
 import { panelBStrings, PANEL_B_UI } from './ui-strings.js';
 import { startRecording, recordUtterance, recorderSupported, extFor } from './recorder.js';
@@ -8,7 +8,7 @@ import { transcribe, getGroqKey, setGroqKey, looksLikeGroqKey, testGroqKey, grou
 import { prepareImage, readAndTranslate, availableModels, VISION_CANDIDATES } from './vision.js';
 import { numberMismatch } from './numcheck.js';
 import { getGeminiKey, setGeminiKey, looksLikeGeminiKey, normalizeGeminiKey, geminiAssistOn, setGeminiAssist, geminiReady, geminiReview, testGeminiKey, PRON_LANGS } from './gemini.js';
-import { getRates, normalizeCurrency, toILS, formatILS, RATES_CREDIT } from './currency.js';
+import { getRates, normalizeCurrency, toILS, formatILS, rateInfo } from './currency.js';
 const panelBStringsAll = () => PANEL_B_UI;
 
 const $ = id => document.getElementById(id);
@@ -40,6 +40,7 @@ const state = {
   reqId: { A: 0, B: 0 },
   pending: { A: false, B: false },
   outStatus: { A: 'waiting', B: 'waiting' }, // איזו הודעת מצב מוצגת בתיבת התרגום (או null כשמוצג תרגום)
+  resultFor: { A: '', B: '' }, // שפת היעד שהייתה בחורה כשהתרגום המוצג התקבל
   history: [],
   favorites: []
 };
@@ -197,18 +198,21 @@ function statusText(speaker, key) {
 function setOutputStatus(speaker, key) {
   const o = outputOf(speaker);
   state.outStatus[speaker] = key;
+  state.resultFor[speaker] = '';
   o.classList.toggle('out-failed', key === 'failed');
   o.textContent = statusText(speaker, key);
   o.dir = 'auto';
   o.removeAttribute('lang');
 }
-function showResult(speaker, text, langKey) {
+// suspect = הטקסט שחזר אינו בשפת היעד: מוצג כתקלה, בלי תווית השפה, כדי שלא ייראה כמו תרגום
+function showResult(speaker, text, langKey, { suspect = false } = {}) {
   const o = outputOf(speaker);
   state.outStatus[speaker] = null;
-  o.classList.remove('out-failed');
+  state.resultFor[speaker] = langOf(other(speaker));
+  o.classList.toggle('out-failed', suspect);
   o.textContent = text;
-  o.dir = LANGUAGES[langKey].dir;
-  o.lang = LANGUAGES[langKey].speechCode;
+  if (suspect) { o.dir = 'auto'; o.removeAttribute('lang'); }
+  else { o.dir = LANGUAGES[langKey].dir; o.lang = LANGUAGES[langKey].speechCode; }
   reveal(speaker);
 }
 function hideBack(speaker) { const b = backOf(speaker); b.classList.add('hidden'); b.textContent = ''; hideVerify(speaker); }
@@ -276,10 +280,14 @@ function renderGender() {
   $('optGenderA').value = gender.A;
   $('optGenderB').value = gender.B;
 }
+// "לשלוח הקשר שיחה": כשכבוי, לא נשלחים לתרגום משפטים קודמים, ול-Whisper לא נשלחים שם המלון ומשפטים קודמים.
+// ההיסטוריה עצמה נשמרת בטלפון בכל מקרה; ההגדרה קובעת רק מה נשלח עם הבקשה.
+const CONTEXT_KEY = 'tvt_send_context';
+const contextOn = () => loadJSON(CONTEXT_KEY, true) !== false;
 // מה ש-Groq צריך כדי לתרגם נכון: מי מדבר אל מי, ומה נאמר רגע לפני (עד 3 משפטים מ-15 הדקות האחרונות)
 function translateOpts(speaker) {
   const now = Date.now();
-  const context = state.history
+  const context = !contextOn() ? [] : state.history
     .filter(h => h && (h.speaker === 'A' || h.speaker === 'B') && h.source !== 'listen' && h.source !== 'camera' && now - h.ts < 15 * 60000)
     .slice(0, 3).reverse()
     .map(h => ({ who: h.speaker === speaker ? 'self' : 'other', text: String(h.originalText || '') }));
@@ -430,25 +438,36 @@ function cancelRequest(speaker) {
 }
 
 function finishResult(speaker, srcText, rememberLang, out, to, source, historyLang, forceSpeak, extra = {}) {
-  showResult(speaker, out, to);
   if (extra.untranslated) {
-    // כל המנועים החזירו טקסט שלא בשפת היעד: לא מקריאים, לא שומרים כתרגום, ומזהירים בבירור
+    // כל המנועים החזירו טקסט שלא בשפת היעד: מוצג כתקלה, לא מוקרא, לא נשמר כתרגום, ומזהירים בבירור
+    showResult(speaker, out, to, { suspect: true });
     paintVerify(speaker, 'warn', `⚠ כנראה לא תורגם ל${LANGUAGES[to].nameHe}: חזר הטקסט המקורי או שפה אחרת. אל תציג את זה לדובר. נסה שוב או נסח אחרת.`);
     return;
   }
+  showResult(speaker, out, to);
   rememberResult(speaker, srcText, rememberLang, out, to);
   addHistoryEntry(speaker, historyLang, to, srcText, out, source);
-  if (forceSpeak || el.autoSpeakToggle.checked) speakText(out, to, { auto: !forceSpeak });
+  // המספרים נבדקים לפני ההקראה: מחיר, שעה או טלפון שהשתנו לא מוקראים לבד
+  const wantSpeak = forceSpeak || el.autoSpeakToggle.checked;
+  const held = warnNumbers(srcText, out, to, wantSpeak);
+  if (wantSpeak && !held) speakText(out, to, { auto: !forceSpeak });
   runVerify(speaker, srcText, historyLang, out, to, extra.origin || source, state.reqId[speaker]);
-  // מחיר, שעה או טלפון שהשתנו בתרגום הם הטעות היקרה ביותר, ולכן מתריעים (המספרים מבודדים כדי שלא יתהפכו ב-RTL)
+}
+
+/**
+ * מחיר, שעה או טלפון שהשתנו בתרגום הם הטעות היקרה ביותר. בודק לפני הקראה, ובפער מציג את המספרים
+ * במקור ובתרגום (מבודדים, כדי שלא יתהפכו ב-RTL). wantSpeak: ההקראה נעצרת ומוצע כפתור "הקרא בכל זאת".
+ * מחזיר true כשנמצא פער. מגבלה: הבדיקה משווה אילו ערכים מופיעים ולא את התפקיד שלהם,
+ * ולכן "חדר 12, קומה 3" שהתחלפו ל"חדר 3, קומה 12" לא יזוהו (וגם שינוי סדר תקין לא מתריע).
+ */
+function warnNumbers(srcText, out, to, wantSpeak) {
   const mm = numberMismatch(srcText, out);
-  if (mm) {
-    const f = a => a.map(n => `\u2066${n}\u2069`).join(', ');
-    const parts = [];
-    if (mm.missing.length) parts.push(`${f(mm.missing)} מהמקור לא מופיע בתרגום`);
-    if (mm.extra.length) parts.push(`בתרגום מופיע ${f(mm.extra)}`);
-    showBanner(`⚠ בדוק מספרים: ${parts.join('; ')}. אם מדובר במחיר, בשעה או בטלפון, אמת אותם.`, 'warn', { ms: 15000 });
-  }
+  if (!mm) return false;
+  const f = a => (a.length ? a.map(n => `\u2066${n}\u2069`).join(', ') : '—');
+  const tail = wantSpeak ? ' התרגום לא הוקרא.' : '';
+  showBanner(`⚠ בדוק מספרים. במקור: ${f(mm.source)} · בתרגום: ${f(mm.translated)}. אם מדובר במחיר, בשעה או בטלפון, אמת אותם.${tail}`, 'warn',
+    wantSpeak ? { action: { label: '🔊 הקרא בכל זאת', fn: () => { unlockAudio(); speakText(out, to); } } } : { ms: 15000 });
+  return true;
 }
 
 let warnedGroqKey = false;
@@ -524,9 +543,13 @@ async function runVerify(speaker, srcText, from, out, to, source, myReq) {
     return;
   }
   try {
-    const r = await verifyTranslation(srcText, from, out, to);
+    const r = await verifyTranslation(srcText, from, out, to, source);
     if (myReq !== state.reqId[speaker]) return;
-    if (r.status === 'ok') paintVerify(speaker, 'ok', '✓ אומת במנוע נוסף.', r.back, from, '', '', badge);
+    const backName = '\u2066' + (ENGINE_NAMES[r.engine] || r.engine) + '\u2069';
+    if (r.status === 'ok' && r.independent) paintVerify(speaker, 'ok', `✓ אומת במנוע נוסף (${backName}).`, r.back, from, '', '', badge);
+    // התרגום החוזר נעשה באותו מנוע שתרגם, או שלא ידוע מי תרגם: אומרים בדיוק מה נבדק, בלי "✓ אומת"
+    else if (r.status === 'ok' && ENGINE_NAMES[source] && r.engine === source) paintVerify(speaker, 'info', `ℹ תרגום חוזר באותו מנוע (${backName}) תואם למקור. זו לא בדיקה עצמאית.`, r.back, from, '', '', badge);
+    else if (r.status === 'ok') paintVerify(speaker, 'info', `ℹ תרגום חוזר ב-${backName} תואם למקור (לא ידוע איזה מנוע תרגם, ולכן זו לא בהכרח בדיקה עצמאית).`, r.back, from, '', '', badge);
     else if (r.untranslated) paintVerify(speaker, 'warn', `⚠ כנראה לא תורגם ל${LANGUAGES[to].nameHe}. אל תציג את זה לדובר. נסה שוב או נסח אחרת.`, '', '', '', '', badge);
     else if (r.status === 'warn') paintVerify(speaker, 'warn', '⚠ ייתכן שהמשמעות השתנתה' + (r.note ? ` (${r.note})` : '') + '. כדאי לנסח מחדש בקצרה.', r.back, from, '', '', badge);
     else paintVerify(speaker, 'info', 'לא הצלחתי לאמת כרגע.', r.back, from, '', '', badge);
@@ -570,7 +593,9 @@ async function handleTranslate(speaker, textOverride, forceSpeak) {
     // לא מקדמים את מספר הבקשה: האימות של המשפט הזה עדיין רץ, וצריך להגיע למסך
     state.pending[speaker] = false;
     showResult(speaker, state.lastTranslated[speaker], targetLang);
-    if (forceSpeak || el.autoSpeakToggle.checked) speakText(state.lastTranslated[speaker], targetLang, { auto: !forceSpeak });
+    const wantSpeak = forceSpeak || el.autoSpeakToggle.checked;
+    // גם בהקראה חוזרת: פער במספרים עוצר את ההקראה האוטומטית
+    if (wantSpeak && !warnNumbers(text, state.lastTranslated[speaker], targetLang, true)) speakText(state.lastTranslated[speaker], targetLang, { auto: !forceSpeak });
     return;
   }
   await runTranslation(speaker, text, sourceLang, targetLang, { forceSpeak });
@@ -590,6 +615,11 @@ async function checkMeaning(speaker) {
   try {
     const r = await translate(text, from, to);
     if (myReq !== state.reqId[speaker]) return;
+    if (r.untranslated || !r.text) {
+      // התרגום החוזר לא חזר בשפת הדובר: לא מציגים אותו כאילו הוא המשמעות
+      b.textContent = `לא הצלחתי לתרגם בחזרה ל${LANGUAGES[to].nameHe} (חזר טקסט בשפה אחרת). נסה שוב מאוחר יותר.`;
+      return;
+    }
     b.textContent = '';
     const label = document.createElement('span');
     label.textContent = `↩ בחזרה ל${LANGUAGES[to].nameHe}: `;
@@ -708,6 +738,8 @@ const wState = {
   engine: loadJSON('tvt_stt_engine', 'phone') === 'whisper' ? 'whisper' : 'phone',
   session: null,          // ההקלטה הנוכחית: { speaker, auto, stop() }
   micRun: 0,              // עולה בכל לחיצה על מיקרופון Whisper. תוצאה של הקלטה קודמת לא נוגעת בכפתור של החדשה.
+  take: { A: 0, B: 0 },   // מספר ההקלטה האחרונה של כל דובר
+  applied: { A: 0, B: 0 }, // מספר ההקלטה האחרונה שהטקסט שלה נכנס
   auto: { on: false, run: 0 }
 };
 // זיהוי הדיבור של הדפדפן לא קיים או לא עובד (למשל ב-Brave): עם מפתח Groq עוברים ל-Whisper לבד, עד סוף השימוש
@@ -728,18 +760,63 @@ function setMicBusyUi(speaker, mode) {
   } else resetMicButton(speaker);
 }
 
-const SCRIPT_OF = { he: /[֐-׿]/, ar: /[؀-ۿ]/, th: /[฀-๿]/, ru: /[Ѐ-ӿ]/, el: /[Ͱ-Ͽ]/, hi: /[ऀ-ॿ]/, ko: /[가-힯]/, ja: /[぀-ヿ]/, ka: /[\u10A0-\u10FF\u1C90-\u1CBF\u2D00-\u2D2F]/ };
-// מי דיבר: לפי השפה ש-Whisper זיהה, ואם הכתב חד-משמעי (עברית, תאית, ערבית...) הכתב מכריע
+// מי דיבר: לפי הכתב הדומיננטי בטקסט ולפי השפה ש-Whisper זיהה. אות או מילה בודדת בכתב אחר (שם עברי כמו "דן"
+// בתוך משפט גאורגי) לא מכריעה. כתב שולט בבירור (85% ומעלה מתוך 6 אותיות לפחות) מכריע גם מול זיהוי שפה שגוי
+// של Whisper. כשהראיות חלשות וסותרות, או שהטקסט מערבב את שני הכתבים בלי שאחד שולט, מחזירים ambiguous ושואלים.
+const SCRIPT_STRONG = 0.85, SCRIPT_CLEAR = 0.6, SCRIPT_MIN_LETTERS = 6;
 function decideSpeaker(text, detected) {
   const a = el.langA.value, b = el.langB.value;
-  for (const [k, re] of Object.entries(SCRIPT_OF)) {
-    if (!re.test(text)) continue;
-    if (k === a && b !== a) return { speaker: 'A', from: a };
-    if (k === b) return { speaker: 'B', from: b };
+  const byDetect = detected === a ? 'A' : (detected === b && b !== a) ? 'B' : null;
+  const fromOf = sp => {
+    // הדובר נקבע לפי הכתב. השפה: זו שזוהתה כשהיא באותו כתב (רומנית כשדובר ב׳ מוגדר לאנגלית), אחרת שפת הדובר
+    const own = sp === 'A' ? a : b;
+    return isLang(detected) && detected !== a && detected !== b && scriptOf(detected) === scriptOf(own) ? detected : own;
+  };
+  let strong = null, weak = null, mixed = false;
+  if (scriptOf(a) !== scriptOf(b)) {
+    const n = (String(text || '').match(/\p{L}/gu) || []).length;
+    const shA = scriptShare(text, a) || 0, shB = scriptShare(text, b) || 0;
+    if (shA >= SCRIPT_CLEAR && shB >= SCRIPT_CLEAR) { /* כתבים חופפים (סינית ויפנית חולקות תווי האן): הכתב לא מכריע */ }
+    else if (n >= SCRIPT_MIN_LETTERS && shA >= SCRIPT_STRONG) strong = 'A';
+    else if (n >= SCRIPT_MIN_LETTERS && shB >= SCRIPT_STRONG) strong = 'B';
+    else if (shA >= SCRIPT_CLEAR) weak = 'A';
+    else if (shB >= SCRIPT_CLEAR) weak = 'B';
+    else if (shA > 0 && shB > 0) mixed = true;
+    else if (shA > 0) weak = 'A';
+    else if (shB > 0) weak = 'B';
   }
-  if (detected === a) return { speaker: 'A', from: a };
-  if (detected === b) return { speaker: 'B', from: b };
+  if (strong) return { speaker: strong, from: fromOf(strong) };
+  if (mixed) return { ambiguous: true, from: 'auto', speaker: null, reason: 'mixed' };
+  if (weak && byDetect && weak !== byDetect) return { ambiguous: true, from: 'auto', speaker: null, reason: 'conflict' };
+  if (weak) return { speaker: weak, from: fromOf(weak) };
+  if (byDetect) return { speaker: byDetect, from: byDetect === 'A' ? a : b };
   return { speaker: 'B', from: isLang(detected) ? detected : 'auto' }; // שפה שלישית: מתרגמים לשפה של דובר א׳
+}
+
+/* בחירה קצרה בתוך שורת מצב ("הקלט שוב" / "תרגם בכל זאת", "מי דיבר?"). מתממש למפתח שנבחר, או null כשבוטל. */
+const pendingChoices = new Map(); // host -> { finish }
+function cancelChoice(host) { const c = pendingChoices.get(host); if (c) c.finish(null); }
+function askChoice(host, text, options, { timeoutMs = 120000 } = {}) {
+  cancelChoice(host);
+  return new Promise(resolve => {
+    const box = document.createElement('span');
+    box.className = 'choice-row inline-flex flex-wrap items-center gap-2 py-1';
+    const t = document.createElement('span'); t.textContent = text; box.appendChild(t);
+    let timer = null;
+    const me = { finish: v => { clearTimeout(timer); if (pendingChoices.get(host) === me) pendingChoices.delete(host); if (box.isConnected) box.remove(); resolve(v); } };
+    for (const [key, label] of options) {
+      const btn = document.createElement('button');
+      btn.type = 'button'; btn.dataset.choice = key;
+      btn.className = 'min-h-[2.25rem] px-2.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-600 text-slate-100 font-semibold';
+      btn.textContent = label;
+      btn.addEventListener('click', () => me.finish(key));
+      box.appendChild(btn);
+    }
+    host.textContent = '';
+    host.appendChild(box);
+    pendingChoices.set(host, me);
+    timer = setTimeout(() => me.finish(null), timeoutMs);
+  });
 }
 
 /* ההקלטה האחרונה של Whisper: מציגים מה נשלח ומה חזר, ומאפשרים להשמיע אותה. כך רואים אם הבעיה בהקלטה עצמה או בזיהוי. */
@@ -755,7 +832,7 @@ function setLastRecording({ blob, peak, ms, asked, model, detected, dropped, tex
   const asLang = asked === 'auto' ? 'זיהוי שפה אוטומטי' : (isLang(asked) ? LANGUAGES[asked].nameHe : asked);
   const parts = [`${ltr((ms / 1000).toFixed(1))} שנ׳`, level, `מודל ${ltr(model || '?')}`, `שפה: ${asLang}`];
   if (detected && asked === 'auto') parts.push(`זוהתה: ${ltr(detected)}`);
-  if (confidence != null) parts.push(`ביטחון בזיהוי ${ltr(Math.round(confidence * 100) + '%')}`);
+  if (confidence != null) parts.push(`ציון ביטחון של Whisper ${ltr(Math.round(confidence * 100) + '%')} (הערכה, לא דיוק שנמדד)`);
   if (dropped) parts.push(`הושמט קטע שנראה כמו רעש (${dropped})`);
   if (!text) parts.push('לא זוהה טקסט');
   lrEl.info.textContent = parts.join(' · ');
@@ -774,6 +851,7 @@ lrEl.play.addEventListener('click', () => {
 // הקשר ל-Whisper: שם המלון ועד 2 משפטים אחרונים מהשיחה (15 דקות). עוזר לשמות ולמונחים נדירים. הניסוי הזה עוד לא נבדק בשטח.
 // Whisper נוטה להעתיק את השפה של ההקשר, ולכן רק משפטים באותה שפה (המקור או התרגום שלהם), ובזיהוי אוטומטי רק המלון.
 function whisperPrompt(lang) {
+  if (!contextOn()) return '';
   const now = Date.now();
   const hotel = el.hotelInput.value.trim().slice(0, 80);
   if (!isLang(lang)) return hotel;
@@ -785,7 +863,7 @@ function whisperPrompt(lang) {
 }
 
 /** מקליט משפט אחד בשקט ומתמלל. auto=true: זיהוי שפה אוטומטי. מחזיר { text, langKey } או null. */
-async function whisperUtterance({ speaker, auto, onState }) {
+async function whisperUtterance({ speaker, auto, onState, fresh }) {
   if (!getGroqKey()) {
     showBanner('לזיהוי דיבור עם Whisper צריך מפתח Groq (הגדרות ← מפתח Groq).', 'warn');
     return null;
@@ -808,26 +886,29 @@ async function whisperUtterance({ speaker, auto, onState }) {
   if (session.stopRequested) ctl.stop();
   const res = await ctl.done;
   if (wState.session === session) wState.session = null;
-  if (!res.blob || (!res.hadSpeech && !res.maybeSpeech && !(res.reason === 'user' && res.ms > 800))) {
+  // בלי מד עוצמה (metered=false) אי אפשר לדעת אם דיברו: הקלטה של יותר משנייה נשלחת לתמלול
+  const unknown = res.metered === false && res.ms > 800;
+  if (!res.blob || (!res.hadSpeech && !res.maybeSpeech && !unknown && !(res.reason === 'user' && res.ms > 800))) {
     if (onState) onState('empty');
     return { text: '', langKey: null, empty: true };
   }
   if (onState) onState('transcribing');
   const asked = auto ? 'auto' : langOf(speaker);
   try {
-    const r = await transcribeTake({ blob: res.blob, asked, peak, ms: res.ms });
+    const r = await transcribeTake({ blob: res.blob, asked, peak, ms: res.ms, fresh });
     if (onState) onState(r.text ? 'done' : 'empty');
     return r;
   } catch (e) {
     if (onState) onState('error');
-    setLastRecording({ blob: res.blob, peak, ms: res.ms, asked, model: '', detected: '', dropped: 0, text: '', confidence: null });
-    return { failed: true, error: e, take: { blob: res.blob, asked, peak, ms: res.ms }, text: '' };
+    if (!fresh || fresh()) setLastRecording({ blob: res.blob, peak, ms: res.ms, asked, model: '', detected: '', dropped: 0, text: '', confidence: null });
+    return { failed: true, error: e, take: { blob: res.blob, asked, peak, ms: res.ms, fresh }, text: '' };
   }
 }
 async function transcribeTake(take) {
   const r = await transcribe(take.blob, { langKey: take.asked, filename: `speech.${extFor(take.blob.type)}`, models: CONVERSATION_MODELS, filterDubious: true, prompt: whisperPrompt(take.asked) });
   const text = String(r.text || '').trim();
-  setLastRecording({ blob: take.blob, peak: take.peak, ms: take.ms, asked: take.asked, model: r.model, detected: r.detectedName, dropped: r.dropped, text, confidence: r.confidence });
+  // תמלול ישן שהגיע באיחור לא מחליף את הפרטים של ההקלטה החדשה ברצועה
+  if (!take.fresh || take.fresh()) setLastRecording({ blob: take.blob, peak: take.peak, ms: take.ms, asked: take.asked, model: r.model, detected: r.detectedName, dropped: r.dropped, text, confidence: r.confidence });
   return { text, langKey: r.langKey, confidence: r.confidence };
 }
 // ההקלטה נשמרה בטלפון: כפתור "נסה שוב" שולח אותה שוב, בלי לדבר שוב
@@ -844,14 +925,15 @@ function offerRetry(failed, onText) {
   } } });
 }
 
-// זיהוי דיבור לא בטוח בשפה שהמשתמש לא קורא (רומנית, תאית, ערבית): מזהירים לפני שמתרגמים על בסיס טקסט שאולי שגוי.
-// הסף עדיין לא מכויל מול שימוש אמיתי, ולכן הביטחון מוצג גם ברצועת "ההקלטה האחרונה".
+// זיהוי דיבור לא בטוח בשפה שהמשתמש לא קורא (גאורגית, רומנית, תאית...): עוצרים לפני התרגום ושואלים
+// "הקלט שוב" או "תרגם בכל זאת". הציון מחושב מ-avg_logprob של Whisper: זו הערכה של המודל ולא שיעור דיוק שנמדד,
+// והסף 0.6 לא כויל מול שימוש אמיתי. לכן הציון מוצג גם ברצועת "ההקלטה האחרונה", כדי שאפשר יהיה לכוונן אותו.
 export const LOW_CONFIDENCE = 0.6;
+const lowConfidence = (confidence, langKey) => confidence != null && confidence < LOW_CONFIDENCE && isLang(langKey) && langKey !== 'he' && langKey !== 'en';
 function warnLowConfidence(confidence, langKey) {
-  if (confidence == null || confidence >= LOW_CONFIDENCE) return;
-  if (!isLang(langKey) || langKey === 'he' || langKey === 'en') return;
+  if (!lowConfidence(confidence, langKey)) return;
   const pct = `\u2066${Math.round(confidence * 100)}%\u2069`;
-  showBanner(`⚠ הזיהוי של ${LANGUAGES[langKey].nameHe} לא בטוח (${pct}). אמת מול הטקסט שזוהה, או חזור על המשפט לאט וברור.`, 'warn');
+  showBanner(`⚠ Whisper לא בטוח בזיהוי של ${LANGUAGES[langKey].nameHe} (ציון ${pct}, הערכה של המודל ולא דיוק שנמדד). בדקו את הטקסט שזוהה, או חזרו על המשפט לאט וברור.`, 'warn');
 }
 
 // כפתור מיקרופון של דובר, כשמנוע הזיהוי הוא Whisper
@@ -885,10 +967,12 @@ async function toggleWhisperMic(speaker) {
   stopAutoTalk();
   warnWeakWhisper([langOf(speaker)]);
   const run = ++wState.micRun;
+  const take = newTake(speaker);
   state.activeMic = speaker;
   const interimEl = speaker === 'A' ? el.interimA : el.interimB;
+  cancelChoice(interimEl);
   const r = await whisperUtterance({
-    speaker, auto: false,
+    speaker, auto: false, fresh: () => takeState(take) === 'ok',
     onState: st => {
       if (run !== wState.micRun) return; // כבר התחילה הקלטה חדשה: הכפתור שלה
       if (st === 'rec') { setMicBusyUi(speaker, 'rec'); interimEl.textContent = '🎙️ ' + micText(speaker, 'hearing'); }
@@ -898,30 +982,73 @@ async function toggleWhisperMic(speaker) {
     }
   });
   if (run === wState.micRun && state.activeMic === speaker) state.activeMic = null;
-  if (r && r.failed) { offerRetry(r, t => useWhisperText(speaker, t, run)); return; }
+  if (r && r.failed) { offerRetry(r, t => useWhisperText(speaker, t, run, take)); return; }
   if (!r || !r.text) return;
-  await useWhisperText(speaker, r, run);
+  await useWhisperText(speaker, r, run, take);
 }
-async function useWhisperText(speaker, r, run) {
+
+/*
+ * עדכניות של תמלול: לכל דובר יש מספר הקלטה, ונשמר זוג השפות שהיה בתחילת ההקלטה.
+ * תמלול ישן לא נכנס אם תמלול חדש יותר של אותו דובר כבר נכנס, או אם השפות הוחלפו בינתיים.
+ * הקלטה של דובר אחר לא מבטלת אותו: משפט לגיטימי של הדובר הקודם נשאר.
+ */
+const pairOf = s => `${langOf(s)}>${langOf(other(s))}`;
+function newTake(speaker) { return { speaker, id: ++wState.take[speaker], pair: pairOf(speaker) }; }
+function takeState(take) {
+  if (!take) return 'ok';
+  if (wState.applied[take.speaker] > take.id) return 'newer';
+  if (pairOf(take.speaker) !== take.pair) return 'langs';
+  return 'ok';
+}
+const STALE_LANGS = 'השפות הוחלפו בזמן התמלול, ולכן המשפט שהוקלט קודם לא תורגם. דברו שוב.';
+async function useWhisperText(speaker, r, run, take) {
   const interimEl = speaker === 'A' ? el.interimA : el.interimB;
   const inputEl = speaker === 'A' ? el.inputA : el.inputB;
   const latest = run === wState.micRun && !wState.session; // אין הקלטה חדשה שמשתמשת בשורת המצב
-  warnLowConfidence(r.confidence, r.langKey || langOf(speaker));
+  const st = takeState(take);
+  if (st !== 'ok') {
+    if (latest) interimEl.textContent = '';
+    if (st === 'langs') showBanner(STALE_LANGS, 'info');
+    return; // תמלול שהגיע באיחור: לא נוגעים בטקסט, בתרגום או בהקראה
+  }
+  if (take) wState.applied[speaker] = take.id;
+  const lang = r.langKey || langOf(speaker);
   inputEl.value = r.text;
-  if (el.autoTranslateOnStop.checked) { if (latest) interimEl.textContent = ''; await handleTranslate(speaker, r.text); }
-  else if (latest) interimEl.textContent = micText(speaker, 'captured');
+  if (!el.autoTranslateOnStop.checked) { warnLowConfidence(r.confidence, lang); if (latest) interimEl.textContent = micText(speaker, 'captured'); return; }
+  if (lowConfidence(r.confidence, lang)) {
+    // זיהוי לא בטוח: לא שולחים לתרגום לבד. הטקסט בתיבה, והמשתמש בוחר.
+    warnLowConfidence(r.confidence, lang);
+    const stillThis = () => takeState(take) === 'ok' && (!take || wState.applied[speaker] === take.id);
+    const go = () => {
+      if (!stillThis()) { showBanner('יש כבר הקלטה חדשה יותר, או שהשפות הוחלפו. המשפט הזה לא תורגם.', 'info'); return; }
+      interimEl.textContent = '';
+      handleTranslate(speaker, inputEl.value.trim() || r.text);
+    };
+    if (latest) {
+      askChoice(interimEl, '⚠ זיהוי לא בטוח, הטקסט בתיבה.', [['again', '🎙️ הקלט שוב'], ['go', '➜ תרגם בכל זאת']]).then(c => {
+        if (c === 'again') toggleWhisperMic(speaker);
+        else if (c === 'go') go();
+      });
+    } else {
+      showBanner(`⚠ הזיהוי של ${LANGUAGES[isLang(lang) ? lang : langOf(speaker)].nameHe} לא בטוח, והמשפט לא נשלח לתרגום. הקליטו שוב, או:`, 'warn', { action: { label: 'תרגם בכל זאת', fn: go } });
+    }
+    return;
+  }
+  if (latest) interimEl.textContent = '';
+  await handleTranslate(speaker, r.text);
 }
 
 /* "דברו – האפליקציה תזהה מי מדבר" */
 function setAutoTalkUi(mode, note) {
   const busy = mode === 'rec' || mode === 'speech' || mode === 'transcribing';
   aEl.btn.classList.toggle('mic-listening', mode === 'rec' || mode === 'speech');
-  aEl.label.textContent = mode === 'transcribing' ? 'מתמלל...' : busy ? '⏹ מאזין... (לחץ לעצירה)' : 'דברו – האפליקציה תזהה מי מדבר';
+  aEl.label.textContent = mode === 'transcribing' ? 'מתמלל...' : mode === 'wait' ? '⏸ ממתין לבחירה (לחץ לעצירה)' : busy ? '⏹ מאזין... (לחץ לעצירה)' : 'דברו – האפליקציה תזהה מי מדבר';
   if (note !== undefined) aEl.status.textContent = note;
 }
 function stopAutoTalk() {
   if (!wState.auto.on) return;
   wState.auto.on = false;
+  cancelChoice(aEl.status);
   if (wState.session && wState.session.auto) wState.session.stop();
 }
 async function waitSpeechToEnd(maxMs = 30000) {
@@ -948,6 +1075,7 @@ async function autoTalkLoop() {
   let empties = 0;
   const live = () => wState.auto.on && wState.auto.run === run;
   while (live()) {
+    const pair = `${el.langA.value}|${el.langB.value}`;
     const r = await whisperUtterance({
       auto: true,
       onState: st => {
@@ -961,34 +1089,60 @@ async function autoTalkLoop() {
     });
     if (wState.auto.run !== run) {
       // בזמן התמלול לחצו עצור והפעל מחדש: המשפט שנאמר מתורגם, אבל הלולאה הזו לא ממשיכה (ההקראה חסומה כי יש הקלטה פתוחה)
-      if (r && r.text) await translateAutoText(r);
+      if (r && r.text) await translateAutoText(r, pair);
       return;
     }
     if (!r) break;                                   // שגיאה: עוצרים
-    if (r.failed) { offerRetry(r, translateAutoText); break; }
+    if (r.failed) { offerRetry(r, t => translateAutoText(t, pair)); break; }
     if (r.empty || !r.text) {
       if (!aEl.loop.checked || ++empties >= 3) break; // במצב רציף: אחרי 3 פעמים בלי דיבור עוצרים
       continue;
     }
     empties = 0;
-    await translateAutoText(r);
+    const res = await translateAutoText(r, pair);
+    if (res === 'again' && live()) continue;         // "הקלט שוב": מקליטים מיד את המשפט מחדש
     if (!live() || !aEl.loop.checked) break;
     await waitSpeechToEnd();
   }
   if (wState.auto.run === run) { wState.auto.on = false; setAutoTalkUi('idle'); }
 }
-async function translateAutoText(r) {
-  const d = decideSpeaker(r.text, r.langKey);
-  warnLowConfidence(r.confidence, isLang(d.from) ? d.from : r.langKey);
+async function translateAutoText(r, pair) {
+  const samePair = () => !pair || pair === `${el.langA.value}|${el.langB.value}`;
+  if (!samePair()) { aEl.status.textContent = STALE_LANGS; return 'stale'; }
+  let d = decideSpeaker(r.text, r.langKey);
+  const waitFor = async (text, options) => {
+    if (wState.auto.on) setAutoTalkUi('wait');
+    const c = await askChoice(aEl.status, text, options);
+    if (wState.auto.on) setAutoTalkUi('idle');
+    return c;
+  };
+  if (d.ambiguous) {
+    // מילה בודדת בכתב אחר (שם כמו "דן") לא מכריעה. כשהכתב והשפה שזוהתה סותרים, שואלים.
+    const nA = LANGUAGES[el.langA.value].nameHe, nB = LANGUAGES[el.langB.value].nameHe;
+    const pick = await waitFor('לא ברור מי דיבר. מי אמר את המשפט?', [['A', `דובר א׳ (${nA})`], ['B', `דובר ב׳ (${nB})`]]);
+    if (!pick || !samePair()) { aEl.status.textContent = pick ? STALE_LANGS : 'המשפט לא תורגם.'; return 'skip'; }
+    d = { speaker: pick, from: langOf(pick) };
+  }
+  const lang = isLang(d.from) ? d.from : r.langKey;
+  let text = r.text;
+  if (lowConfidence(r.confidence, lang)) {
+    warnLowConfidence(r.confidence, lang);
+    const box = d.speaker === 'A' ? el.inputA : el.inputB;
+    box.value = r.text; // הטקסט שזוהה גלוי לפני ההחלטה, ואפשר לתקן אותו
+    const c = await waitFor(`⚠ הזיהוי של ${LANGUAGES[lang].nameHe} לא בטוח. הטקסט בתיבה.`, [['again', '🎙️ הקלט שוב'], ['go', '➜ תרגם בכל זאת']]);
+    if (c !== 'go' || !samePair()) { aEl.status.textContent = c === 'again' ? '' : (c === 'go' ? STALE_LANGS : 'המשפט לא תורגם.'); return c === 'again' ? 'again' : 'skip'; }
+    text = box.value.trim() || r.text;
+  }
   const who = d.speaker === 'A' ? 'דובר א׳' : 'דובר ב׳';
   const langName = isLang(d.from) ? LANGUAGES[d.from].nameHe : 'שפה שזוהתה אוטומטית';
   aEl.status.textContent = `זוהה: ${langName} ← ${who}`;
   setActiveTurn(d.speaker);
   const inputEl = d.speaker === 'A' ? el.inputA : el.inputB;
-  inputEl.value = r.text;
+  inputEl.value = text;
   const target = langOf(other(d.speaker));
-  if (d.from === langOf(d.speaker)) await handleTranslate(d.speaker, r.text);
-  else await runTranslation(d.speaker, r.text, d.from, d.speaker === 'B' ? el.langA.value : target);
+  if (d.from === langOf(d.speaker)) await handleTranslate(d.speaker, text);
+  else await runTranslation(d.speaker, text, d.from, d.speaker === 'B' ? el.langA.value : target);
+  return 'done';
 }
 aEl.btn.addEventListener('click', autoTalkLoop);
 aEl.loop.checked = loadJSON('tvt_autotalk_loop', false) === true;
@@ -1198,9 +1352,21 @@ function loadPrefs() {
   state.favorites = Array.isArray(favs) ? favs.filter(validEntry).slice(0, FAV_MAX) : [];
 }
 
+// שפת היעד הוחלפה אחרי שהתרגום כבר הוצג: מנקים אותו, כדי שתרגום לגאורגית לא יוצג, יוגדל או יועתק תחת התווית
+// של השפה החדשה. תרגום ששפת היעד שלו לא השתנתה (למשל רק שפת הדובר השני הוחלפה) נשאר.
+function clearStaleResults() {
+  for (const s of ['A', 'B']) {
+    if (!state.resultFor[s] || state.resultFor[s] === langOf(other(s))) continue;
+    state.lastTranslated[s] = '';
+    state.lastSourceText[s] = '';
+    setOutputStatus(s, 'waiting');
+    hideBack(s);
+  }
+}
 function onLanguagesChanged() {
   cancelRequest('A');
   cancelRequest('B');
+  clearStaleResults();
   updateDirectionsAndTags();
   applyPanelBLocale();
   savePrefs();
@@ -1351,15 +1517,18 @@ async function hotelGo() {
   let source = 'phrasebook';
   let outLang = targetLang;
   if (!tpl) {
-    try {
-      const r = await translate(HOTEL_TEMPLATE.en.trim(), 'en', targetLang);
+    let r = null;
+    try { r = await translate(HOTEL_TEMPLATE.en.trim(), 'en', targetLang); } catch { r = null; }
+    if (r && r.text && !r.untranslated) {
       tpl = r.text.replace(/[:：]?\s*$/, ': ');
       source = r.source;
-    } catch {
-      // בלי רשת ובלי תבנית לשפה הזו: מציגים באנגלית, שרוב הנהגים מבינים יותר מעברית
+    } else {
+      // בלי רשת, או שהמנועים החזירו טקסט שלא בשפת היעד (למשל רוסית במקום גאורגית): מציגים את התבנית באנגלית,
+      // מסומנת כאנגלית, עם שם המלון בדיוק כפי שנכתב. רוב הנהגים מבינים אנגלית יותר מעברית.
       tpl = HOTEL_TEMPLATE.en;
       outLang = 'en';
-      showBanner(`אין כרגע תרגום ל${LANGUAGES[targetLang].nameHe}, ולכן הבקשה מוצגת באנגלית עם שם המלון.`, 'warn');
+      source = 'phrasebook';
+      showBanner(`אין כרגע תרגום אמין ל${LANGUAGES[targetLang].nameHe}, ולכן הבקשה מוצגת באנגלית עם שם המלון.`, 'warn');
     }
   }
   if (myReq !== state.reqId.A) return;
@@ -1497,7 +1666,7 @@ function renderListenRow(row) {
     row.el = document.createElement('div');
     row.el.className = 'rounded-xl bg-slate-950/70 border border-slate-800 p-2.5 flex flex-col gap-1';
     row.el.addEventListener('click', () => {
-      if (row.status !== 'failed') return;
+      if (row.status !== 'failed' && row.status !== 'suspect') return;
       row.status = 'pending';
       renderListenRow(row);
       lm.chain = lm.chain.then(() => translateListenRow(row));
@@ -1509,6 +1678,11 @@ function renderListenRow(row) {
   const main = document.createElement('p');
   if (row.status === 'pending') { main.className = 'text-sm text-slate-400'; main.textContent = 'מתרגם...'; }
   else if (row.status === 'failed') { main.className = 'text-sm text-rose-300 cursor-pointer'; main.textContent = 'לא תורגם. לחצו כאן כדי לנסות שוב.'; }
+  else if (row.status === 'suspect') {
+    // התקבל טקסט שלא בשפת היעד: לא מוצג כתרגום, והמקור נשאר מתחת
+    main.className = 'text-sm text-amber-300 cursor-pointer';
+    main.textContent = `⚠ לא תורגם ל${LANGUAGES[row.target].nameHe} (חזר טקסט בשפה אחרת). לחצו כאן כדי לנסות שוב.`;
+  }
   else {
     main.className = 'text-base font-medium text-white leading-relaxed';
     main.dir = LANGUAGES[row.target].dir;
@@ -1545,8 +1719,8 @@ async function translateListenRow(row) {
   if (row.lang === row.target) { row.tr = row.src; row.status = 'same'; renderListenRow(row); return; }
   try {
     const r = await translate(row.src, row.lang, row.target);
-    row.tr = r.text;
-    row.status = 'ok';
+    if (r.untranslated || !r.text) { row.tr = ''; row.status = 'suspect'; }
+    else { row.tr = r.text; row.status = 'ok'; }
   } catch (e) {
     row.status = 'failed';
   }
@@ -1570,7 +1744,8 @@ async function translateListenBatches(rows, session) {
     const outs = await translateBatch(batch.map(r => r.src), batch[0].lang, batch[0].target);
     if (!outs) return; // Groq לא זמין: ממשיכים בדרך הרגילה
     if (session !== lm.session) return;
-    batch.forEach((r, i) => { r.tr = outs[i]; r.status = 'ok'; renderListenRow(r); });
+    // רק פריטים תקינים נכנסים. פריט חשוד (null) נשאר "מתרגם..." ומתורגם אחר כך לבד, באותו מקום ברשימה.
+    batch.forEach((r, i) => { if (typeof outs[i] === 'string') { r.tr = outs[i]; r.status = 'ok'; renderListenRow(r); } });
   }
 }
 
@@ -1757,7 +1932,7 @@ async function transcribeLast(session) {
       if (session !== lm.session) return;
     }
     saveListenToHistory();
-    const failed = lm.rows.filter(x => x.status === 'failed').length;
+    const failed = lm.rows.filter(x => x.status === 'failed' || x.status === 'suspect').length;
     lEl.status.textContent = known
       ? `✓ הסתיים · הקלטה ${fmtTime(lm.lastDuration || 0)} · ${groups.length} קטעים · שפה: ${langName} · נשמר בהיסטוריה.` + (failed ? ` ${failed} קטעים לא תורגמו (לחצו עליהם לנסות שוב).` : '')
       : `✓ תומלל · השפה שזוהתה (${langName}) לא נתמכת לתרגום, ולכן מוצג המקור.`;
@@ -1869,7 +2044,7 @@ const cEl = {
   ratesInfo: $('camRatesInfo'), langName: $('camLangName'), original: $('camOriginal'), altBtn: $('camAltBtn'), alt: $('camAlt'),
   retake: $('camRetakeBtn'), pick: $('camPickBtn'), retry: $('camRetryBtn'), share: $('camShareBtn')
 };
-const cm = { open: false, session: 0, image: null, previewUrl: null, res: null, target: 'he' };
+const cm = { open: false, session: 0, image: null, previewUrl: null, res: null, translated: '', target: 'he' };
 
 function openCam() {
   if (cm.open) return;
@@ -1899,6 +2074,7 @@ function camReset() {
   cEl.alt.classList.add('hidden');
   cEl.alt.textContent = '';
   cm.res = null;
+  cm.translated = '';
 }
 
 async function handleImageFile(file) {
@@ -1946,28 +2122,51 @@ async function readCurrentImage(session) {
   }
   if (session !== cm.session) return;
   cm.res = r;
+  cm.translated = '';
   if (!r.translation && !r.original) {
     cEl.status.textContent = r.note || 'לא נמצא טקסט בתמונה. נסה לצלם מקרוב יותר, ישר ובאור טוב.';
     return;
   }
   const srcLang = isLang(r.language) ? r.language : 'auto';
-  const translation = r.translation || r.original;
-  cEl.status.textContent = '';
+  const targetName = LANGUAGES[cm.target].nameHe;
+  // התרגום לא התקבל: ריק, או שחזר טקסט שלא בשפת היעד (כשהטקסט בתמונה כבר בשפת היעד, המקור הוא התרגום).
+  // במקרה כזה לא מציגים, לא שומרים ולא מקריאים את המקור כאילו הוא התרגום.
+  const already = srcLang === cm.target;
+  const missing = !already && (!r.translation ||
+    (r.original ? looksUntranslated(r.original, r.translation, srcLang, cm.target) : inTargetScript(r.translation, cm.target) === false));
+  const translation = missing ? '' : (r.translation || r.original);
+  cm.translated = translation;
   cEl.result.classList.remove('hidden');
-  cEl.targetTag.textContent = `תרגום ל${LANGUAGES[cm.target].nameHe}:`;
-  cEl.translation.textContent = translation;
-  cEl.translation.dir = LANGUAGES[cm.target].dir;
-  cEl.translation.lang = LANGUAGES[cm.target].speechCode;
   cEl.note.classList.toggle('hidden', !r.note);
   cEl.note.textContent = r.note;
   cEl.langName.textContent = isLang(srcLang) ? `(${LANGUAGES[srcLang].nameHe})` : '';
-  cEl.original.textContent = r.original || '';
+  cEl.original.textContent = r.original || r.translation || '';
   cEl.original.dir = isLang(srcLang) ? LANGUAGES[srcLang].dir : 'auto';
+  const details = cEl.original.closest('details');
+  if (missing) {
+    cEl.status.textContent = `זוהה טקסט, התרגום ל${targetName} לא התקבל. הטקסט המקורי נמצא למטה. אפשר לנסות שוב או לבקש תרגום חלופי.`;
+    cEl.targetTag.textContent = `⚠ התרגום ל${targetName} לא התקבל`;
+    cEl.translation.textContent = '';
+    cEl.translation.removeAttribute('lang');
+    cEl.translation.classList.add('hidden');
+    cEl.share.classList.add('hidden');
+    cEl.retry.classList.remove('hidden');
+    if (details) details.open = true;
+    renderPrices(r.prices, srcLang, session);
+    return;
+  }
+  cEl.status.textContent = '';
+  if (details) details.open = false;
+  cEl.translation.classList.remove('hidden');
+  cEl.targetTag.textContent = `תרגום ל${targetName}:`;
+  cEl.translation.textContent = translation;
+  cEl.translation.dir = LANGUAGES[cm.target].dir;
+  cEl.translation.lang = LANGUAGES[cm.target].speechCode;
   if (navigator.share) cEl.share.classList.remove('hidden');
   addHistoryEntry('A', srcLang, cm.target, r.original || translation, translation, 'camera');
   if (el.autoSpeakToggle.checked && srcLang !== cm.target) {
-    // לא מקריאים אוטומטית טקסט ארוך מצילום; רק משפט קצר
-    if (translation.length <= 120) speakText(translation, cm.target, { auto: true });
+    // לא מקריאים אוטומטית טקסט ארוך מצילום; רק משפט קצר, ורק כשהמספרים במקור ובתרגום זהים
+    if (translation.length <= 120 && !warnNumbers(r.original || '', translation, cm.target, true)) speakText(translation, cm.target, { auto: true });
   }
   renderPrices(r.prices, srcLang, session);
 }
@@ -1997,20 +2196,26 @@ async function renderPrices(prices, srcLang, session) {
     li.appendChild(b);
     cEl.priceList.appendChild(li);
   }
-  const age = Date.now() - rates.ts;
-  const when = new Date(rates.ts).toLocaleString('he-IL', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
+  // הספק והתאריך שלו בפועל (ExchangeRate-API או Frankfurter), ולא שעת ההורדה. הסכום בשקלים הוא הערכה.
+  const info = rateInfo(rates);
+  const asOf = info.asOf || new Date(rates.ts);
+  const when = asOf.toLocaleDateString('he-IL', { day: '2-digit', month: '2-digit', year: 'numeric' });
+  const staleNote = !info.stale ? '' : info.reason === 'offline' ? ' (שער ישן: לא היה חיבור לעדכון)' : ' (שער ישן)';
   cEl.ratesInfo.textContent = '';
   const t = document.createElement('span');
-  t.textContent = `שער יומי, עודכן ${when}${age > 24 * 3600 * 1000 ? ' (ישן, אין חיבור)' : ''} · שערים: `;
-  const link = document.createElement('a');
-  link.href = RATES_CREDIT.url;
-  link.target = '_blank';
-  link.rel = 'noopener noreferrer';
-  link.className = 'underline';
-  link.dir = 'ltr';
-  link.textContent = RATES_CREDIT.label;
+  t.textContent = `הערכה בלבד. שער נכון ל-${when}${staleNote}${info.provider ? ' · מקור: ' : ''}`;
   cEl.ratesInfo.appendChild(t);
-  cEl.ratesInfo.appendChild(link);
+  if (info.provider) {
+    const link = document.createElement('a');
+    link.href = info.provider.url;
+    link.target = '_blank';
+    link.rel = 'noopener noreferrer';
+    link.className = 'underline';
+    link.textContent = info.provider.label;
+    cEl.ratesInfo.appendChild(link);
+  }
+  cEl.ratesInfo.classList.toggle('text-amber-300', !!info.stale);
+  cEl.ratesInfo.classList.toggle('text-slate-400', !info.stale);
 }
 
 function updateCamKeyHint() { if (getGroqKey()) cEl.keyHint.classList.add('hidden'); }
@@ -2032,14 +2237,16 @@ el.settings.addEventListener('close', () => {
   updateCamKeyHint();
   if (cm.open && cm.pendingFile && getGroqKey()) { const f = cm.pendingFile; cm.pendingFile = null; handleImageFile(f); }
 });
+const camNoTranslation = () => showBanner('התרגום לא התקבל. אפשר לנסות שוב או לבקש תרגום חלופי.', 'info');
 cEl.big.addEventListener('click', () => {
   if (!cm.res) return;
-  showBigText({ text: cEl.translation.textContent, langKey: cm.target, src: '', srcLang: '', flip: false });
+  if (!cm.translated) { camNoTranslation(); return; }
+  showBigText({ text: cm.translated, langKey: cm.target, src: '', srcLang: '', flip: false });
 });
-cEl.speak.addEventListener('click', () => { unlockAudio(); if (cEl.translation.textContent) speakText(cEl.translation.textContent, cm.target); });
-cEl.copy.addEventListener('click', () => { if (cEl.translation.textContent) copyOutput(null, cEl.copy, cEl.translation.textContent); });
+cEl.speak.addEventListener('click', () => { unlockAudio(); if (cm.translated) speakText(cm.translated, cm.target); else if (cm.res) camNoTranslation(); });
+cEl.copy.addEventListener('click', () => { if (cm.translated) copyOutput(null, cEl.copy, cm.translated); else if (cm.res) camNoTranslation(); });
 cEl.share.addEventListener('click', () => {
-  if (!cm.res) return;
+  if (!cm.res || !cm.translated) return;
   const text = cEl.translation.textContent + (cm.res.original && cm.res.original !== cEl.translation.textContent ? `\n\n(${cm.res.original})` : '');
   navigator.share({ text }).catch(() => { /* בוטל */ });
 });
@@ -2053,6 +2260,7 @@ cEl.altBtn.addEventListener('click', async () => {
     const from = isLang(cm.res.language) ? cm.res.language : 'auto';
     const r = await translate(cm.res.original, from, cm.target);
     if (session !== cm.session) return;
+    if (r.untranslated || !r.text) { cEl.alt.dir = 'rtl'; cEl.alt.textContent = `התרגום החלופי לא התקבל (חזר טקסט שלא ב${LANGUAGES[cm.target].nameHe}).`; return; }
     cEl.alt.dir = LANGUAGES[cm.target].dir;
     cEl.alt.textContent = '🔁 ' + r.text;
   } catch (e) {
@@ -2063,24 +2271,61 @@ cEl.altBtn.addEventListener('click', async () => {
 
 /* ---------- "שתף אל המתורגמן" ---------- */
 const HEBREW_CHARS = /[֐-׿]/g;
+// הודעה ששותפה מתורגמת בחלקים של עד 4,000 יחידות UTF-16, חלק אחרי חלק, כדי שלא ייחתך אף משפט בלי שיודעים
+const SHARE_PART = 4000;
 async function handleSharedText(text) {
-  const t = String(text || '').trim().slice(0, 4000);
-  if (!t) return;
-  const heb = (t.match(HEBREW_CHARS) || []).length;
-  const letters = (t.match(/\p{L}/gu) || []).length || 1;
-  if (heb / letters > 0.5 && el.langA.value === 'he') {
-    // הודעה בעברית: מתרגמים לשפה של דובר ב׳ (למשל כדי לשלוח אותה)
-    setActiveTurn('A');
-    el.inputA.value = t;
+  const parts = splitShared(text, SHARE_PART);
+  if (!parts.length) return;
+  const all = parts.join('\n');
+  const heb = (all.match(HEBREW_CHARS) || []).length;
+  const letters = (all.match(/\p{L}/gu) || []).length || 1;
+  // הודעה בעברית: מתרגמים לשפה של דובר ב׳ (למשל כדי לשלוח אותה). אחרת: מזהים את השפה לבד ומתרגמים לעברית.
+  const toB = heb / letters > 0.5 && el.langA.value === 'he';
+  const speaker = toB ? 'A' : 'B';
+  setActiveTurn(speaker);
+  (speaker === 'A' ? el.inputA : el.inputB).value = all;
+  if (parts.length === 1) {
     showBanner('תורגמה הודעה ששותפה אל המתורגמן.', 'info');
-    await handleTranslate('A', t);
+    if (toB) await handleTranslate('A', all); else await runTranslation('B', all, 'auto', el.langA.value);
     return;
   }
-  // הודעה בשפה זרה: מזהים את השפה לבד ומתרגמים לעברית (התיבה של דובר ב׳)
-  setActiveTurn('B');
-  el.inputB.value = t;
-  showBanner('תורגמה הודעה ששותפה אל המתורגמן.', 'info');
-  await runTranslation('B', t, 'auto', el.langA.value);
+  await runSharedParts(speaker, parts, toB ? el.langA.value : 'auto', toB ? el.langB.value : el.langA.value);
+}
+// הודעה ארוכה: כל חלק מתורגם בבקשה משלו, והתוצאה מוצגת כתרגום אחד. אם חלק נכשל, מוצג מה שתורגם,
+// ונאמר במפורש שההמשך לא תורגם, עם כפתור לתרגם אותו.
+async function runSharedParts(speaker, parts, from, to) {
+  const myReq = beginRequest(speaker);
+  const current = () => myReq === state.reqId[speaker];
+  setOutputStatus(speaker, 'translating');
+  reveal(speaker);
+  const n = parts.length, outs = [];
+  let source = '', err = null;
+  for (let i = 0; i < n; i++) {
+    showBanner(`מתרגם הודעה ארוכה ששותפה: חלק ${i + 1} מתוך ${n}...`, 'info', { sticky: true, tag: 'share' });
+    try {
+      const r = await translate(parts[i], from, to, translateOpts(speaker));
+      if (!current()) return;
+      if (r.untranslated || !r.text) throw new Error(`חלק ${i + 1} חזר בשפה אחרת`);
+      outs.push(r.text);
+      source = source || r.source;
+    } catch (e) {
+      if (!current()) return;
+      err = e;
+      break;
+    }
+  }
+  state.pending[speaker] = false;
+  if (bannerTag === 'share') hideBanner();
+  if (!outs.length) { setOutputStatus(speaker, 'failed'); showBanner((err && err.message) || 'אירעה שגיאה בתרגום.', 'error'); return; }
+  const done = outs.length;
+  finishResult(speaker, parts.slice(0, done).join('\n'), from, outs.join('\n'), to, source, from, false);
+  if (done < n) {
+    const rest = parts.slice(done);
+    showBanner(`⚠ תורגמו ${done} מתוך ${n} חלקים של ההודעה. ההמשך לא תורגם${err && err.message ? ` (${err.message})` : ''}.`, 'warn',
+      { action: { label: 'תרגם את ההמשך', fn: () => runSharedParts(speaker, rest, from, to) } });
+  } else {
+    showBanner(`ההודעה ששותפה תורגמה במלואה, ב-${n} חלקים.`, 'info', { priority: 0 });
+  }
 }
 
 async function checkSharedInbox() {
@@ -2099,8 +2344,11 @@ async function checkSharedInbox() {
     const image = blob && blob.size ? new File([blob], 'shared-image', { type: blob.type || 'image/jpeg' }) : null;
     const text = meta && typeof meta.text === 'string' ? meta.text.trim() : '';
     if (!image && !text) { showBanner('לא התקבל טקסט או תמונה מהשיתוף.', 'warn'); return; }
-    const preview = text ? `: "${text.length > 60 ? text.slice(0, 60) + '…' : text}"` : '';
-    showBanner(`התקבל${image ? 'ה תמונה' : ' טקסט'} ששותף אל המתורגמן${preview}. לתרגם?`, 'info', {
+    const preview = text ? `: "${text.length > 60 ? Array.from(text).slice(0, 60).join('') + '…' : text}"` : '';
+    // טקסט ארוך: אומרים מראש שהוא יתורגם בחלקים, וכמה
+    const nParts = !image && text ? splitShared(text, SHARE_PART).length : 1;
+    const long = nParts > 1 ? ` הטקסט ארוך (\u2066${text.length.toLocaleString('he-IL')}\u2069 תווים), ולכן יתורגם ב-${nParts} חלקים, עד הסוף.` : '';
+    showBanner(`התקבל${image ? 'ה תמונה' : ' טקסט'} ששותף אל המתורגמן${preview}.${long} לתרגם?`, 'info', {
       action: { label: 'תרגם', fn: () => (image ? handleImageFile(image) : handleSharedText(text)) }
     });
   } catch { showBanner('לא הצלחתי לקרוא את מה ששותף.', 'warn'); }
@@ -2279,9 +2527,12 @@ async function runReadiness() {
   add(`שיחון בלי רשת (${nB})`, () => {
     const n = PHRASES.filter(p => p[a] && p[bl]).length;
     if (n) return ['ok', `${n} משפטים מוכנים שעובדים בלי אינטרנט.`];
-    const pr = preparedCount(phraseSourceLang(a), bl, translateOpts('A').gender);
-    return pr ? ['ok', `${pr} משפטים שהוכנו מראש עובדים בלי אינטרנט.`]
-      : ['warn', `אין שיחון מובנה ל${nB}. בלי אינטרנט המשפטים לא יעבדו: לחצו "📥 הכן לשימוש בלי אינטרנט" מתחת למשפטים המהירים.`];
+    const from = phraseSourceLang(a);
+    const total = new Set(PHRASES.map(p => p[from]).filter(Boolean)).size;
+    const pr = Math.min(total, preparedCount(from, bl, translateOpts('A').gender));
+    if (pr >= total) return ['ok', `הוכנו ${pr} מתוך ${total} משפטים. הם עובדים בלי אינטרנט.`];
+    return pr ? ['warn', `הוכנו ${pr} מתוך ${total} משפטים בלבד. לחצו "📥 הכן לשימוש בלי אינטרנט" מתחת למשפטים המהירים כדי להשלים.`]
+      : ['warn', `הוכנו 0 מתוך ${total} משפטים: אין שיחון מובנה ל${nB}, ובלי אינטרנט המשפטים לא יעבדו. לחצו "📥 הכן לשימוש בלי אינטרנט" מתחת למשפטים המהירים.`];
   });
   add('מפתח Groq', async () => {
     if (!key) return ['warn', 'אין מפתח. בלעדיו אין הקלטה שקטה, צילום ותרגום ב-Groq. התרגום הרגיל עובד.'];
@@ -2307,7 +2558,12 @@ async function runReadiness() {
   const probe = async (service, labelFail) => {
     if (!online) return needNet;
     if (a === bl) return ['info', 'בחרו שפה שונה לדובר ב׳ כדי לבדוק.'];
-    try { const out = await probeTranslator(service, sample, a, bl); return ['ok', { src: sample, out }]; }
+    try {
+      const out = String(await probeTranslator(service, sample, a, bl) || '').trim();
+      // הספק החזיר טקסט, אבל לא בשפת היעד (או את המשפט עצמו): זה לא סימן ✓
+      if (!out || looksUntranslated(sample, out, a, bl)) return ['warn', `החזיר טקסט שלא ב${nB}. אי אפשר לסמוך עליו כרגע.`];
+      return ['ok', { src: sample, out }];
+    }
     catch (e) {
       if (e && (e.status === 401 || e.status === 403)) return ['bad', 'המפתח לא תקין.'];
       if (e && e.status === 429) return ['warn', 'הגעת למגבלה של היום. מחר זה יתאפס, ובינתיים יש שירותים אחרים.'];
@@ -2335,6 +2591,9 @@ rEl.btn.addEventListener('click', runReadiness);
 const gEl = { input: $('optGroqKey'), save: $('saveGroqBtn'), status: $('groqStatus') };
 const groqTrBox = $('optGroqTranslate');
 groqTrBox.checked = groqTranslateOn();
+const ctxBox = $('optSendContext');
+ctxBox.checked = contextOn();
+ctxBox.addEventListener('change', () => saveJSON(CONTEXT_KEY, ctxBox.checked));
 groqTrBox.addEventListener('change', () => setGroqTranslate(groqTrBox.checked));
 $('optGenderA').addEventListener('change', e => setGender('A', e.target.value));
 $('optGenderB').addEventListener('change', e => setGender('B', e.target.value));
@@ -2348,6 +2607,7 @@ async function saveGroq() {
   if (!v) { setGroqKey(''); syncGroqClass(); setGroqStatus('text-slate-400', 'לא מוגדר מפתח. הקלטה שקטה לא תהיה זמינה.'); renderListenSetup(); return; }
   if (!looksLikeGroqKey(v)) { setGroqStatus('text-amber-300', 'זה לא נראה כמו מפתח Groq (מתחיל ב-gsk_). בדוק שהעתקת את כולו.'); return; }
   setGroqKey(v);
+  warnedGroqKey = false; // מפתח חדש: אם גם הוא לא תקין, מזהירים שוב
   syncGroqClass();
   renderListenSetup();
   updateCamKeyHint();

@@ -1,5 +1,7 @@
+import os
 import json, re, sys, subprocess, urllib.parse
 from playwright.sync_api import sync_playwright
+CHROME = os.environ.get('TVT_CHROME', '/usr/bin/google-chrome')  # נתיב הדפדפן; בלעדיו: ה-Chromium של Playwright
 URL='http://localhost:8766/index.html'; OUT='tests/out'
 errors=[]; results=[]
 def ok(name, cond, extra=''):
@@ -47,7 +49,7 @@ def lingva(route):
     else: route.abort()
 
 with sync_playwright() as p:
-    b=p.chromium.launch(executable_path='/usr/bin/google-chrome',headless=True,args=['--no-sandbox'])
+    b=p.chromium.launch(executable_path=CHROME if os.path.exists(CHROME) else None,headless=True,args=['--no-sandbox'])
     ctx=b.new_context(viewport={'width':390,'height':844},device_scale_factor=2,is_mobile=True,has_touch=True,locale='he-IL')
     ctx.add_init_script(MOCK)
     page=ctx.new_page()
@@ -58,7 +60,9 @@ with sync_playwright() as p:
     page.route('https://clients5.google.com/**',google)
     page.route('https://lingva.lunar.icu/**',lambda r:r.abort())
     page.route('https://translate.plausibility.cloud/**',lambda r:r.abort())
-    page.route('https://www.google.com/maps/**',lambda r:r.fulfill(status=200,body='maps'))
+    # המפה נפתחת בחלון חדש: היירוט ברמת ה-browser context חל גם עליו (page.route לא)
+    maps_urls=[]
+    ctx.route('https://www.google.com/maps/**',lambda r:(maps_urls.append(r.request.url),r.fulfill(status=200,body='maps')))
 
     page.goto(URL); page.wait_for_load_state('networkidle')
     page.screenshot(path=f'{OUT}/m1_home.png',full_page=True)
@@ -152,10 +156,20 @@ with sync_playwright() as p:
     ok('hotel works when speaker A is not Hebrew', page.inner_text('#outputA')=='Please take me to this address: Hilton Tel Aviv')
     page.click('#bigTextCloseBtn')
     page.select_option('#langA','he'); page.select_option('#langB','en')
-    with ctx.expect_page() as pop:
-        page.click('#hotelMapBtn')
-    ok('maps opens with query', 'maps/search' in pop.value.url and 'Hilton' in pop.value.url)
-    pop.value.close()
+    def open_map():
+        with ctx.expect_page() as pop:
+            page.click('#hotelMapBtn')
+        pop.value.wait_for_url('**/maps/search/**', timeout=8000)  # מחכים לכתובת המפה לפני הבדיקה
+        url=pop.value.url; pop.value.close()
+        return url, urllib.parse.parse_qs(urllib.parse.urlparse(url).query).get('query',[''])[0]
+    url,q=open_map()
+    ok('maps opens with query', 'maps/search' in url and q=='Hilton Tel Aviv' and 'Hilton%20Tel%20Aviv' in url, url)
+    addr='מלון דן, הירקון 99 תל אביב · სასტუმრო რუსთაველი 12'
+    page.fill('#hotelInput',addr)
+    url,q=open_map()
+    ok('maps query keeps spaces and non-Latin letters exactly', q==addr and '%20' in url and ' ' not in url, url)
+    ok('maps request intercepted at context level', len(maps_urls)>=2, str(len(maps_urls)))
+    page.fill('#hotelInput','Hilton Tel Aviv')
 
     # פנים-אל-פנים והגדלה
     page.click('#flipModeBtn')

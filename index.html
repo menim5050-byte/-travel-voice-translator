@@ -13,7 +13,7 @@
   <meta name="mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-title" content="מתורגמן" />
-  <link rel="stylesheet" href="css/styles.css?v=0b9ea7bebd" />
+  <link rel="stylesheet" href="css/styles.css?v=9351017834" />
 </head>
 <body class="bg-slate-950 text-slate-100 min-h-screen flex flex-col">
 
@@ -506,6 +506,10 @@
           </label>
         </div>
         <p class="text-xs text-slate-400 leading-relaxed">עוזר לתרגום ב-Groq לבחור נכון "אתה" או "את", "מוכן" או "מוכנה", ובתאית <span lang="th" dir="ltr" class="inline-block">ครับ</span> או <span lang="th" dir="ltr" class="inline-block">ค่ะ</span>. את הצד השני אפשר להחליף גם בכפתור 👤 ליד "דובר ב׳". התרגום משתמש גם במשפטים האחרונים בשיחה, כדי להבין למה מתכוונים ב"זה", "שם" או "הוא".</p>
+        <label class="flex items-start gap-2 text-slate-300 cursor-pointer select-none">
+          <input id="optSendContext" type="checkbox" class="mt-1 h-4 w-4 accent-indigo-500" checked />
+          <span>לשלוח הקשר שיחה עם הבקשה <span class="text-slate-400 text-xs">(עד 3 משפטים קודמים לתרגום ב-Groq, ושם המלון ועד 2 משפטים קודמים לזיהוי הדיבור ב-Whisper. כשכבוי, כל משפט נשלח לבד)</span></span>
+        </label>
       </div>
 
       <div class="border-t border-slate-800 pt-3 flex flex-col gap-1.5">
@@ -516,7 +520,12 @@
         </div>
         <p id="emailStatus" class="text-xs min-h-[1rem]" aria-live="polite"></p>
         <p class="text-xs text-slate-400 leading-relaxed">ללא אימייל המכסה החינמית היא כ-5,000 תווים ביום, ועם אימייל כ-50,000. נשמר במכשיר בלבד ונשלח רק לשירות MyMemory.</p>
-        <p class="text-xs text-slate-400 leading-relaxed">פרטיות: הטקסט לתרגום נשלח לשירותי התרגום (Groq כשיש מפתח, MyMemory, ובגיבוי Google), וזיהוי הדיבור עובר דרך Google. ההיסטוריה, המועדפים והמלון נשמרים רק בטלפון.</p>
+        <div id="privacyInfo" class="text-xs text-slate-400 leading-relaxed flex flex-col gap-1">
+          <p class="text-slate-300 font-semibold">פרטיות: מה נשמר ומה נשלח</p>
+          <p><span class="text-slate-300">נשמר רק בטלפון:</span> ההיסטוריה (עד 50 תרגומים), המועדפים, שם המלון, המפתחות, המשפטים שהוכנו מראש וזיכרון התרגומים. הם לא נשלחים לבד לשום מקום.</p>
+          <p><span class="text-slate-300">נשלח עם הבקשה:</span> הטקסט לתרגום, לשירות שמתרגם (Groq כשיש מפתח, MyMemory, ובגיבוי Google). בתרגום ב-Groq נשלחים איתו גם עד 3 משפטים קודמים מ-15 הדקות האחרונות, משני הצדדים, כהקשר. בזיהוי דיבור עם Whisper (Groq) נשלחים עם ההקלטה גם שם המלון ועד 2 משפטים קודמים. בבדיקת האמינות התרגום נשלח לתרגום חוזר (Google, MyMemory או Groq), ואם הוגדר מפתח Gemini, גם המשפט והתרגום ל-Gemini. זיהוי הדיבור של הטלפון עובר דרך Google.</p>
+          <p>את שליחת ההקשר אפשר לכבות למעלה: "לשלוח הקשר שיחה עם הבקשה".</p>
+        </div>
       </div>
 
       <div class="border-t border-slate-800 pt-3 flex flex-col gap-1.5">
@@ -607,20 +616,20 @@
   <!-- כתובת עם גרסה לכל קובץ, כדי שהדפדפן לעולם לא יערבב קובץ ישן עם חדש. נכתב אוטומטית ע"י tools/stamp-sw.py -->
   <script type="importmap">
   { "imports": {
-    "./js/app.js": "./js/app.js?v=0b9ea7bebd",
-    "./js/languages.js": "./js/languages.js?v=0b9ea7bebd",
-    "./js/phrasebook.js": "./js/phrasebook.js?v=0b9ea7bebd",
-    "./js/translate.js": "./js/translate.js?v=0b9ea7bebd",
-    "./js/speech.js": "./js/speech.js?v=0b9ea7bebd",
-    "./js/recorder.js": "./js/recorder.js?v=0b9ea7bebd",
-    "./js/transcribe.js": "./js/transcribe.js?v=0b9ea7bebd",
-    "./js/vision.js": "./js/vision.js?v=0b9ea7bebd",
-    "./js/currency.js": "./js/currency.js?v=0b9ea7bebd",
-    "./js/numcheck.js": "./js/numcheck.js?v=0b9ea7bebd",
-    "./js/gemini.js": "./js/gemini.js?v=0b9ea7bebd",
-    "./js/ui-strings.js": "./js/ui-strings.js?v=0b9ea7bebd"
+    "./js/app.js": "./js/app.js?v=9351017834",
+    "./js/languages.js": "./js/languages.js?v=9351017834",
+    "./js/phrasebook.js": "./js/phrasebook.js?v=9351017834",
+    "./js/translate.js": "./js/translate.js?v=9351017834",
+    "./js/speech.js": "./js/speech.js?v=9351017834",
+    "./js/recorder.js": "./js/recorder.js?v=9351017834",
+    "./js/transcribe.js": "./js/transcribe.js?v=9351017834",
+    "./js/vision.js": "./js/vision.js?v=9351017834",
+    "./js/currency.js": "./js/currency.js?v=9351017834",
+    "./js/numcheck.js": "./js/numcheck.js?v=9351017834",
+    "./js/gemini.js": "./js/gemini.js?v=9351017834",
+    "./js/ui-strings.js": "./js/ui-strings.js?v=9351017834"
   } }
   </script>
-  <script type="module" src="js/app.js?v=0b9ea7bebd"></script>
+  <script type="module" src="js/app.js?v=9351017834"></script>
 </body>
 </html>
