@@ -2042,7 +2042,8 @@ const cEl = {
   status: $('camStatus'), result: $('camResult'), targetTag: $('camTargetTag'), translation: $('camTranslation'), note: $('camNote'),
   big: $('camBigBtn'), speak: $('camSpeakBtn'), copy: $('camCopyBtn'), prices: $('camPrices'), priceList: $('camPriceList'),
   ratesInfo: $('camRatesInfo'), langName: $('camLangName'), original: $('camOriginal'), altBtn: $('camAltBtn'), alt: $('camAlt'),
-  retake: $('camRetakeBtn'), pick: $('camPickBtn'), retry: $('camRetryBtn'), share: $('camShareBtn')
+  retake: $('camRetakeBtn'), pick: $('camPickBtn'), retry: $('camRetryBtn'), share: $('camShareBtn'),
+  targetSel: $('camTargetSelect')
 };
 const cm = { open: false, session: 0, image: null, previewUrl: null, res: null, translated: '', target: 'he' };
 
@@ -2077,9 +2078,17 @@ function camReset() {
   cm.translated = '';
 }
 
+// צילום מתורגם תמיד לעברית כברירת מחדל. ברשימה "לתרגם ל" במסך הצילום אפשר לבחור שפה אחרת:
+// הבחירה נשארת לצילומים נוספים מאותו מסך, ובצילום חדש מהמסך הראשי חוזרים לעברית.
+const CAM_DEFAULT_TARGET = 'he';
+cEl.targetSel.innerHTML = el.langA.innerHTML;
+cEl.targetSel.value = CAM_DEFAULT_TARGET;
+
 async function handleImageFile(file) {
   if (!file) return;
+  const wasOpen = cm.open;
   openCam();
+  if (!wasOpen) cEl.targetSel.value = CAM_DEFAULT_TARGET;
   camReset();
   const session = ++cm.session;
   if (cm.previewUrl) URL.revokeObjectURL(cm.previewUrl);
@@ -2087,7 +2096,7 @@ async function handleImageFile(file) {
   cEl.preview.src = cm.previewUrl;
   cEl.preview.classList.remove('hidden');
   cm.image = null;
-  cm.target = el.langA.value;
+  cm.target = isLang(cEl.targetSel.value) ? cEl.targetSel.value : CAM_DEFAULT_TARGET;
   if (!getGroqKey()) {
     cEl.status.textContent = 'לקריאת התמונה צריך קודם מפתח Groq בהגדרות.';
     cEl.keyHint.classList.remove('hidden');
@@ -2155,7 +2164,7 @@ async function readCurrentImage(session) {
     renderPrices(r.prices, srcLang, session);
     return;
   }
-  cEl.status.textContent = '';
+  cEl.status.textContent = already ? `הטקסט בתמונה כבר ב${targetName}. לתרגום לשפה אחרת, בחר אותה ברשימה "לתרגם ל" למעלה.` : '';
   if (details) details.open = false;
   cEl.translation.classList.remove('hidden');
   cEl.targetTag.textContent = `תרגום ל${targetName}:`;
@@ -2225,6 +2234,15 @@ cEl.gallery.addEventListener('click', () => { unlockAudio(); cEl.galleryInput.va
 cEl.retake.addEventListener('click', () => { cEl.input.value = ''; cEl.input.click(); });
 cEl.pick.addEventListener('click', () => { cEl.galleryInput.value = ''; cEl.galleryInput.click(); });
 cEl.input.addEventListener('change', () => handleImageFile(cEl.input.files && cEl.input.files[0]));
+// החלפת שפה אחרי הצילום: אותה תמונה נקראת שוב ומתורגמת לשפה החדשה
+cEl.targetSel.addEventListener('change', () => {
+  if (!isLang(cEl.targetSel.value)) return;
+  cm.target = cEl.targetSel.value;
+  if (!cm.image) return; // עוד אין תמונה (או אין מפתח): השפה תשמש לצילום הבא
+  stopSpeaking();
+  camReset();
+  readCurrentImage(++cm.session);
+});
 cEl.galleryInput.addEventListener('change', () => handleImageFile(cEl.galleryInput.files && cEl.galleryInput.files[0]));
 cEl.close.addEventListener('click', () => closeCam());
 cEl.retry.addEventListener('click', () => {

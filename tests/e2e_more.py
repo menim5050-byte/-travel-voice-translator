@@ -417,7 +417,10 @@ with sync_playwright() as p:
             route.fulfill(status=401, headers=CORS, body=json.dumps({'error': {'message': 'Invalid API Key'}})); return
         if vis['mode'] == 'nojson' and 'response_format' in body:
             route.fulfill(status=400, headers=CORS, body=json.dumps({'error': {'message': 'response_format json_object is not supported with images'}})); return
-        content = '<think>reading the menu {items}</think>\n' + json.dumps(VISION, ensure_ascii=False)  # מודלים עם "חשיבה"
+        reply = dict(VISION)
+        if 'into Georgian' in json.dumps(body.get('messages', ''), ensure_ascii=False):
+            reply['translation'] = 'შემწვარი ბრინჯი 60 ბატი\nწყალი 20 ბატი'
+        content = '<think>reading the menu {items}</think>\n' + json.dumps(reply, ensure_ascii=False)  # מודלים עם "חשיבה"
         route.fulfill(status=200, headers=CORS, body=json.dumps({'choices': [{'message': {'content': content}}]}))
     fx_calls = []
     def fx_route(route):
@@ -472,6 +475,24 @@ with sync_playwright() as p:
     ok('camera: Android back closes it', not page5.is_visible('#camModal'))
     first = page5.locator('#historyList > div >> nth=0').inner_text()
     ok('camera: saved in history', '📷 צילום' in first and 'אורז מוקפץ' in first)
+    # שפת התרגום של הצילום (3.12.2026): עברית כברירת מחדל גם כשדובר א׳ באנגלית, ורשימה במסך הצילום
+    page5.select_option('#langA', 'en'); n = len(vis['calls'])
+    page5.evaluate("document.getElementById('galleryInput').value = ''"); page5.set_input_files('#galleryInput', img_path)
+    page5.wait_for_function("!document.getElementById('camResult').classList.contains('hidden')", timeout=8000)
+    prompt = json.dumps(vis['calls'][-1]['messages'], ensure_ascii=False)
+    ok('camera target: Hebrew by default even when speaker A is English', page5.input_value('#camTargetSelect') == 'he' and 'into Hebrew' in prompt and page5.inner_text('#camTranslation').startswith('אורז מוקפץ'), page5.input_value('#camTargetSelect'))
+    ok('camera target: list has all languages', page5.locator('#camTargetSelect option').count() == page5.locator('#langA option').count())
+    n = len(vis['calls']); page5.select_option('#camTargetSelect', 'ka')
+    page5.wait_for_function("document.getElementById('camTranslation').textContent.startsWith('შემწვარი')", timeout=8000)
+    ok('camera target: choosing Georgian re-reads the same photo into Georgian', len(vis['calls']) == n + 1 and 'into Georgian' in json.dumps(vis['calls'][-1]['messages'], ensure_ascii=False) and 'לגאורגית' in page5.inner_text('#camTargetTag'), page5.inner_text('#camTargetTag'))
+    page5.evaluate("document.getElementById('camInput').value = ''"); page5.set_input_files('#camInput', img_path)
+    page5.wait_for_function("document.getElementById('camTranslation').textContent.startsWith('შემწვარი')", timeout=8000)
+    ok('camera target: another photo from the same screen keeps Georgian', page5.input_value('#camTargetSelect') == 'ka')
+    page5.click('#camCloseBtn'); page5.wait_for_timeout(200)
+    page5.evaluate("document.getElementById('galleryInput').value = ''"); page5.set_input_files('#galleryInput', img_path)
+    page5.wait_for_function("document.getElementById('camTranslation').textContent.startsWith('אורז מוקפץ')", timeout=8000)
+    ok('camera target: a new photo from the main screen is back to Hebrew', page5.input_value('#camTargetSelect') == 'he')
+    page5.click('#camCloseBtn'); page5.select_option('#langA', 'he')
 
     # 24. "שתף אל המתורגמן": טקסט בשפה זרה (זיהוי אוטומטי), טקסט בעברית, ותמונה
     reset()
