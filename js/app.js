@@ -518,8 +518,9 @@ function paintPron(speaker, he, roman) {
   p.textContent = 'הגייה (משוערת): ';
   const parts = [];
   if (he) { const b = document.createElement('bdi'); b.className = 'text-amber-100'; b.textContent = he; parts.push(b); }
-  if (roman) { const b = document.createElement('bdi'); b.dir = 'ltr'; b.className = 'text-slate-300'; b.textContent = roman; parts.push(b); }
-  parts.forEach((b, i) => { if (i) p.appendChild(document.createTextNode(' · ')); p.appendChild(b); });
+  // האותיות הלטיניות בשורה משלהן: אחרת המילה העברית האחרונה נדחקת ליד האנגלית והמשפט הלטיני נשבר בין שורות
+  if (roman) { const b = document.createElement('bdi'); b.dir = 'ltr'; b.className = 'block text-right text-slate-300'; b.textContent = roman; parts.push(b); }
+  parts.forEach(b => p.appendChild(b));
   p.classList.toggle('hidden', !parts.length);
 }
 

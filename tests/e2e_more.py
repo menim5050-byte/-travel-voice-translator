@@ -228,6 +228,10 @@ with sync_playwright() as p:
     reset()
     page.select_option('#langB', 'ka'); page.fill('#inputA', 'איפה המלון'); page.click('#sendBtnA')
     page.wait_for_function("document.getElementById('outputA').textContent.startsWith('MM:')", timeout=8000)
+    # בדיקת האמינות יוצאת אחרי שהתרגום מוצג: מחכים לה עד 3 שניות (בלי זה הבדיקה נפלה לפעמים על תזמון)
+    for _ in range(30):
+        if any('langpair=ka%7Che' in u for u in mm_calls): break
+        page.wait_for_timeout(100)
     ok('Georgian: translation asked as he|ka, then verified back ka|he', any('langpair=he%7Cka' in u for u in mm_calls) and any('langpair=ka%7Che' in u for u in mm_calls), str([u[-45:] for u in mm_calls]))
     page.wait_for_timeout(200)
     ok('Georgian: no Google voice -> show on screen, no install advice', 'אין קול לשפה הזו' in page.inner_text('#statusBannerText') and 'להתקין' not in page.inner_text('#statusBannerText'), page.inner_text('#statusBannerText'))
@@ -949,6 +953,11 @@ with sync_playwright() as p:
     ok('gemini: verified -> green check', page12.inner_text('#verifyA').startswith('✓ אומת ב-Gemini') and 'text-emerald-400' in page12.inner_html('#verifyA'), page12.inner_text('#verifyA'))
     ptxt = page12.inner_text('#pronA')
     ok('gemini: pronunciation line (Hebrew + Latin), marked approximate', page12.is_visible('#pronA') and 'משוערת' in ptxt and 'דוקו' in ptxt and 'doko desu ka' in ptxt, ptxt)
+    # הלטינית בשורה נפרדת מתחת לעברית, ובכיוון שמאל-לימין (בטלפון המילה העברית האחרונה נדחקה ליד האנגלית)
+    pl = page12.evaluate("""() => { const p = document.querySelector('#pronA'); const bs = p.querySelectorAll('bdi');
+      if (bs.length < 2) return null; const h = bs[0].getBoundingClientRect(), r = bs[1].getBoundingClientRect();
+      return { below: r.top >= h.bottom - 1, ltr: bs[1].dir === 'ltr', block: getComputedStyle(bs[1]).display === 'block', dot: p.textContent.includes(' · ') }; }""")
+    ok('gemini: Latin pronunciation on its own LTR line, no " · " joiner', bool(pl) and pl['below'] and pl['ltr'] and pl['block'] and not pl['dot'], pl)
     ok('gemini: one request carried verification and pronunciation', len(gm['calls']) == 1 and '"roman"' in gm['calls'][0]['systemInstruction']['parts'][0]['text'] and '"verdict"' in gm['calls'][0]['systemInstruction']['parts'][0]['text'])
     ok('gemini: Groq judge not used when Gemini answered', True)
     gm['reply'] = {'verdict': 'different', 'back': 'כמה עולה כרטיס', 'note': 'נשאלה שאלה על מחיר', 'alt': '駅はどこですか', 'roman': 'eki wa doko', 'he': 'אקי ווה דוקו'}
