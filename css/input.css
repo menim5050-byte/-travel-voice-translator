@@ -69,3 +69,21 @@ body.f2f #outputA { font-size: 1.5rem; line-height: 2rem; }
 /* שורות הבדיקה של התרגום לדובר ב׳, בצד של בעל הטלפון. מוצגות רק כשיש בהן תוכן. */
 .f2f-info { display: none; }
 body.f2f .f2f-info:has(> p:not(:first-child):not(.hidden)) { display: flex; }
+
+/* ---------- ✍️ כתוב ותרגם (8.12.2026) ---------- */
+/* כשהמקלדת פתוחה החלון קטן, ולכן הכותרת וההסבר מוסתרים כדי שהטקסט והתרגום יישארו על המסך */
+#writeModal.write-kb .write-hide-kb { display: none !important; }
+/* מקלדת פתוחה בטלפון נמוך: הכל צפוף יותר, כדי שהכתיבה, התרגום והכפתורים ייכנסו בערך ב-300 פיקסלים.
+   אם עדיין לא נכנס, גוללים בתוך החלון (writeBody). */
+#writeModal.write-kb #writeBody { gap: 0.4rem; padding-top: 0.5rem; padding-bottom: 0.5rem; }
+#writeModal.write-kb #writeInput { min-height: 3.5rem; padding-top: 0.4rem; padding-bottom: 0.4rem; }
+#writeModal.write-kb #writeOutBox { min-height: 4.5rem; padding: 0.6rem 0.75rem; }
+#writeModal.write-kb #writeStatusRow { min-height: 1.25rem; }
+/* האזור האמצעי לא מתכווץ מתחת לסכום הגבהים המינימליים שלו (בטלפון שוכב, למשל), ואז החלון כולו נגלל במקום שדברים יעלו זה על זה.
+   מעל הגובה הזה, תרגום ארוך נגלל בתוך התיבה שלו. */
+#writeMid { min-height: 16.5rem; }
+#writeModal.write-kb #writeMid { min-height: 13.5rem; }
+/* תרגום שלא התקבל בשפת היעד: אדום, כמו בתיבות של הדוברים */
+#writeOutput.out-failed { color: rgb(253 164 175); }
+/* תרגום ישן בזמן שמתרגמים את הטקסט החדש: מעומעם, כדי שלא ייראה כתרגום של מה שכתוב עכשיו */
+#writeOutput.write-stale { opacity: 0.5; }

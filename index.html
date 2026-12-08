@@ -13,7 +13,7 @@
   <meta name="mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-title" content="מתורגמן" />
-  <link rel="stylesheet" href="css/styles.css?v=0ebae8979d" />
+  <link rel="stylesheet" href="css/styles.css?v=fc1727c803" />
 </head>
 <body class="bg-slate-950 text-slate-100 min-h-screen flex flex-col">
 
@@ -278,6 +278,15 @@
 
     </section>
 
+    <!-- Write & translate entry -->
+    <section id="writeSection" class="f2f-hide bg-slate-900 border border-violet-700/40 rounded-2xl p-4 flex items-center justify-between gap-3">
+      <div class="flex flex-col gap-0.5 min-w-0">
+        <h3 class="text-sm font-semibold text-violet-200">✍️ כתוב ותרגם</h3>
+        <p class="text-xs text-slate-400">כותבים, והתרגום מופיע תוך כדי כתיבה, בשפה שבוחרים.</p>
+      </div>
+      <button id="writeOpenBtn" type="button" class="shrink-0 px-4 py-2.5 rounded-xl bg-violet-700 hover:bg-violet-600 text-white text-sm font-semibold shadow transition">✍️ כתוב</button>
+    </section>
+
     <!-- Listen Mode entry -->
     <section id="listenSection" class="f2f-hide bg-slate-900 border border-amber-700/40 rounded-2xl p-4 flex items-center justify-between gap-3">
       <div class="flex flex-col gap-0.5 min-w-0">
@@ -416,6 +425,52 @@
         <button id="camShareBtn" type="button" class="hidden py-3 px-4 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-sm">↗ שתף</button>
       </div>
       <p class="text-[11px] text-slate-400 leading-relaxed">התמונה מוקטנת בטלפון ונשלחת לקריאה בשירות Groq. נשמר רק הטקסט, בהיסטוריה.</p>
+    </div>
+  </div>
+
+  <!-- Write & translate (full screen). כשהמקלדת פתוחה, החלון מתכווץ לגובה שמעליה (app.js fitWrite) -->
+  <div id="writeModal" role="dialog" aria-modal="true" aria-labelledby="writeTitle" class="hidden fixed inset-0 z-50 bg-slate-950 flex flex-col">
+    <div id="writeBody" class="max-w-3xl w-full mx-auto flex flex-col h-full min-h-0 overflow-y-auto overscroll-contain px-4 pt-[max(0.75rem,env(safe-area-inset-top))] pb-[max(0.75rem,env(safe-area-inset-bottom))] gap-2.5">
+      <div class="write-hide-kb flex items-center justify-between gap-2 shrink-0">
+        <h2 id="writeTitle" class="font-bold text-base text-white">✍️ כתוב ותרגם</h2>
+        <button id="writeCloseBtn" type="button" aria-label="סגור" class="w-11 h-11 rounded-lg bg-slate-800 hover:bg-slate-700">✕</button>
+      </div>
+      <div class="flex items-end gap-2 shrink-0">
+        <label class="flex-1 min-w-0 flex flex-col gap-0.5 text-[11px] text-slate-400">
+          <span class="write-hide-kb">כותב ב:</span>
+          <select id="writeFrom" class="w-full min-h-[44px] bg-slate-800 border border-slate-700 text-slate-100 text-sm rounded-xl px-2 py-2 focus:outline-none focus:ring-2 focus:ring-violet-500"></select>
+        </label>
+        <button id="writeSwapBtn" type="button" aria-label="החלף כיוון" title="החלף כיוון: התרגום עובר לחלון הכתיבה" class="shrink-0 w-11 h-11 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-violet-300 text-lg">⇄</button>
+        <label class="flex-1 min-w-0 flex flex-col gap-0.5 text-[11px] text-slate-400">
+          <span class="write-hide-kb">מתרגם ל:</span>
+          <select id="writeTo" class="w-full min-h-[44px] bg-slate-800 border border-slate-700 text-slate-100 text-sm rounded-xl px-2 py-2 focus:outline-none focus:ring-2 focus:ring-violet-500"></select>
+        </label>
+      </div>
+      <div id="writeMid" class="flex-1 min-h-0 flex flex-col gap-2">
+        <textarea id="writeInput" maxlength="3000" aria-label="הטקסט לתרגום" placeholder="כתוב כאן. התרגום יופיע למטה תוך כדי כתיבה..." class="flex-1 min-h-[5rem] w-full bg-slate-900 border border-slate-700 rounded-2xl px-3 py-2.5 text-base text-slate-100 placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-violet-500 resize-none"></textarea>
+        <div id="writeStatusRow" class="flex items-center justify-between gap-2 shrink-0 min-h-[1.75rem]">
+          <p id="writeStatus" class="text-xs text-slate-400 min-w-0" aria-live="polite"></p>
+          <div class="flex items-center gap-3 shrink-0">
+            <span id="writeCount" class="hidden text-[11px] text-amber-300" dir="ltr"></span>
+            <button id="writeRetryBtn" type="button" class="hidden hit text-xs text-amber-300 underline">🔁 נסה שוב</button>
+            <button id="writeClearBtn" type="button" class="hit text-xs text-slate-400 hover:text-rose-300 transition">✕ נקה</button>
+          </div>
+        </div>
+        <div id="writeOutBox" class="flex-1 min-h-[5.5rem] overflow-y-auto overscroll-contain bg-slate-900 border border-slate-800 rounded-2xl p-3.5 flex flex-col gap-1.5">
+          <span id="writeTargetTag" class="text-sm text-slate-300">תרגום:</span>
+          <p id="writeOutput" class="text-lg font-medium text-slate-500 leading-relaxed whitespace-pre-line break-words">התרגום יופיע כאן תוך כדי כתיבה.</p>
+          <p id="writeNums" class="hidden text-xs leading-relaxed text-amber-300"></p>
+          <p id="writeVerify" class="hidden text-xs leading-relaxed"></p>
+          <p id="writePron" class="hidden text-xs leading-relaxed text-amber-200/90"></p>
+        </div>
+        <div class="flex items-stretch gap-2 shrink-0">
+          <button id="writeSpeakBtn" type="button" class="flex-1 min-h-[44px] px-2 rounded-xl bg-violet-700 hover:bg-violet-600 text-white text-sm font-semibold shadow transition">🔊 השמע</button>
+          <button id="writeBigBtn" type="button" class="flex-1 min-h-[44px] px-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-sm transition">⛶ הגדל</button>
+          <button id="writeCopyBtn" type="button" class="flex-1 min-h-[44px] px-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-sm transition">העתק</button>
+          <button id="writeShareBtn" type="button" class="hidden flex-1 min-h-[44px] px-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-sm transition">↗ שתף</button>
+        </div>
+      </div>
+      <p class="write-hide-kb shrink-0 text-[11px] text-slate-400 leading-relaxed">התרגום מתעדכן לבד כשעוצרים לכתוב לרגע, ונשמר בהיסטוריה כשמשמיעים, מעתיקים, משתפים, מגדילים או סוגרים את החלון. הטקסט נשלח לשירות התרגום, כמו בהקלדה הרגילה.</p>
     </div>
   </div>
 
@@ -620,20 +675,20 @@
   <!-- כתובת עם גרסה לכל קובץ, כדי שהדפדפן לעולם לא יערבב קובץ ישן עם חדש. נכתב אוטומטית ע"י tools/stamp-sw.py -->
   <script type="importmap">
   { "imports": {
-    "./js/app.js": "./js/app.js?v=0ebae8979d",
-    "./js/languages.js": "./js/languages.js?v=0ebae8979d",
-    "./js/phrasebook.js": "./js/phrasebook.js?v=0ebae8979d",
-    "./js/translate.js": "./js/translate.js?v=0ebae8979d",
-    "./js/speech.js": "./js/speech.js?v=0ebae8979d",
-    "./js/recorder.js": "./js/recorder.js?v=0ebae8979d",
-    "./js/transcribe.js": "./js/transcribe.js?v=0ebae8979d",
-    "./js/vision.js": "./js/vision.js?v=0ebae8979d",
-    "./js/currency.js": "./js/currency.js?v=0ebae8979d",
-    "./js/numcheck.js": "./js/numcheck.js?v=0ebae8979d",
-    "./js/gemini.js": "./js/gemini.js?v=0ebae8979d",
-    "./js/ui-strings.js": "./js/ui-strings.js?v=0ebae8979d"
+    "./js/app.js": "./js/app.js?v=fc1727c803",
+    "./js/languages.js": "./js/languages.js?v=fc1727c803",
+    "./js/phrasebook.js": "./js/phrasebook.js?v=fc1727c803",
+    "./js/translate.js": "./js/translate.js?v=fc1727c803",
+    "./js/speech.js": "./js/speech.js?v=fc1727c803",
+    "./js/recorder.js": "./js/recorder.js?v=fc1727c803",
+    "./js/transcribe.js": "./js/transcribe.js?v=fc1727c803",
+    "./js/vision.js": "./js/vision.js?v=fc1727c803",
+    "./js/currency.js": "./js/currency.js?v=fc1727c803",
+    "./js/numcheck.js": "./js/numcheck.js?v=fc1727c803",
+    "./js/gemini.js": "./js/gemini.js?v=fc1727c803",
+    "./js/ui-strings.js": "./js/ui-strings.js?v=fc1727c803"
   } }
   </script>
-  <script type="module" src="js/app.js?v=0ebae8979d"></script>
+  <script type="module" src="js/app.js?v=fc1727c803"></script>
 </body>
 </html>

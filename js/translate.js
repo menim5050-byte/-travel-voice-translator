@@ -661,6 +661,7 @@ export function offlineMessage(from, to) {
  * מחזיר { text, source } כאשר source הוא azure | phrasebook | prepared | cache | groq | mymemory | google | same.
  * בזיכרון: origin = המנוע המקורי. untranslated: true = כל המנועים החזירו טקסט שלא בשפת היעד (לא נשמר בזיכרון).
  * options.onBackup() נקרא כשמתחילים את Google (כדי להציג "מנסה שירות גיבוי").
+ * options.cache = false: התרגום לא נשמר בזיכרון התרגומים.
  */
 export async function translate(text, from, to, options = {}) {
   const clean = String(text || '').trim();
@@ -688,7 +689,8 @@ export async function translate(text, from, to, options = {}) {
   const deadline = setTimeout(() => { timedOut = true; ctrl.abort(); }, TOTAL_DEADLINE_MS);
   // כשל אחרי יותר מ-8 שניות הוא רשת איטית ולא שירות שנפל: ההודעה אומרת לנסות שוב
   const failMessage = () => (timedOut || Date.now() - t0 > 8000 ? MSG_TIMEOUT : MSG_UNAVAILABLE);
-  const finish = (out, source) => { cachePut(key, { t: out, s: source }, gen); return { text: out, source }; };
+  // options.cache === false: לא שומרים בזיכרון (חלון הכתיבה מתרגם חצאי משפטים תוך כדי כתיבה). קריאה מהזיכרון נשארת.
+  const finish = (out, source) => { if (options.cache !== false) cachePut(key, { t: out, s: source }, gen); return { text: out, source }; };
   // תוצאה חשודה (לא בשפת היעד): מחזירים אותה רק אם אין תרגום טוב, ועם סימון.
   // טקסט שחזר כמו שהוא אבל נראה תקין (שם, מספר): מנסים קודם מנוע נוסף, ואם אין, מחזירים אותו בלי סימון.
   let candidate = null, echoed = null;

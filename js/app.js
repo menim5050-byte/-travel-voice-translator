@@ -37,7 +37,7 @@ const state = {
   lastSourceLang: { A: '', B: '' },
   lastTranslated: { A: '', B: '' },
   lastTargetLang: { A: 'en', B: 'he' },
-  reqId: { A: 0, B: 0 },
+  reqId: { A: 0, B: 0, W: 0 }, // W = חלון "כתוב ותרגם"
   pending: { A: false, B: false },
   outStatus: { A: 'waiting', B: 'waiting' }, // איזו הודעת מצב מוצגת בתיבת התרגום (או null כשמוצג תרגום)
   resultFor: { A: '', B: '' }, // שפת היעד שהייתה בחורה כשהתרגום המוצג התקבל
@@ -87,7 +87,9 @@ const el = {
 const other = s => (s === 'A' ? 'B' : 'A');
 const outputOf = s => (s === 'A' ? el.outputA : el.outputB);
 const backOf = s => (s === 'A' ? el.backA : el.backB);
-const verifyOf = s => (s === 'A' ? el.verifyA : el.verifyB);
+// W = חלון "כתוב ותרגם" (wEl מוגדר בהמשך, ונקרא רק בזמן ריצה)
+const verifyOf = s => (s === 'A' ? el.verifyA : s === 'B' ? el.verifyB : wEl.verify);
+const pronOf = s => (s === 'A' ? el.pronA : s === 'B' ? el.pronB : wEl.pron);
 const boxOf = s => (s === 'A' ? el.outBoxA : el.outBoxB);
 const langOf = s => (s === 'A' ? el.langA.value : el.langB.value);
 // הצד של דובר ב׳ מדבר בשפה שלו רק במצב פנים-אל-פנים (אז הוא פונה אליו)
@@ -218,7 +220,7 @@ function showResult(speaker, text, langKey, { suspect = false } = {}) {
 function hideBack(speaker) { const b = backOf(speaker); b.classList.add('hidden'); b.textContent = ''; hideVerify(speaker); }
 function hideVerify(speaker) {
   const v = verifyOf(speaker); v.classList.add('hidden'); v.textContent = '';
-  const p = speaker === 'A' ? el.pronA : el.pronB; p.classList.add('hidden'); p.textContent = '';
+  const p = pronOf(speaker); p.classList.add('hidden'); p.textContent = '';
 }
 
 // מביא את תיבת התרגום לתוך המסך אם היא מחוץ לו (למשל אחרי לחיצה על משפט מהיר)
@@ -288,13 +290,16 @@ const contextOn = () => loadJSON(CONTEXT_KEY, true) !== false;
 function translateOpts(speaker) {
   const now = Date.now();
   const context = !contextOn() ? [] : state.history
-    .filter(h => h && (h.speaker === 'A' || h.speaker === 'B') && h.source !== 'listen' && h.source !== 'camera' && now - h.ts < 15 * 60000)
+    .filter(h => inConversation(h) && now - h.ts < 15 * 60000)
     .slice(0, 3).reverse()
     .map(h => ({ who: h.speaker === speaker ? 'self' : 'other', text: String(h.originalText || '') }));
   return { gender: { speaker: gender[speaker], listener: gender[other(speaker)] }, context };
 }
 const langCfg = k => (isLang(k) ? LANGUAGES[k] : AUTO_LANG);
 
+// משפט מהשיחה עצמה (לא האזנה, צילום או חלון הכתיבה). רק הם נשלחים כהקשר ל-Groq ול-Whisper.
+const NOT_CONVERSATION = new Set(['listen', 'camera', 'write']);
+const inConversation = h => h && (h.speaker === 'A' || h.speaker === 'B') && !NOT_CONVERSATION.has(h.source);
 const validEntry = e => e && typeof e === 'object' && (isLang(e.sourceLang) || e.sourceLang === 'auto') && isLang(e.targetLang) &&
   typeof e.originalText === 'string' && typeof e.translatedText === 'string' && e.translatedText;
 const favKey = e => `${e.sourceLang}|${e.targetLang}|${e.originalText}`;
@@ -348,7 +353,7 @@ function renderHistory() {
     const badge = document.createElement('span');
     badge.className = isA ? 'text-sky-400 font-semibold pt-1.5' : 'text-emerald-400 font-semibold pt-1.5';
     const lbl = SRC_LABEL[item.source] ? ` · ${SRC_LABEL[item.source]}` : '';
-    const who = item.source === 'listen' ? '🎧 האזנה' : item.source === 'camera' ? '📷 צילום' : (isA ? 'דובר א׳' : 'דובר ב׳');
+    const who = item.source === 'listen' ? '🎧 האזנה' : item.source === 'camera' ? '📷 צילום' : item.source === 'write' ? '✍️ כתיבה' : (isA ? 'דובר א׳' : 'דובר ב׳');
     badge.textContent = `${who} · ${srcCfg.nameHe} ← ${tgtCfg.nameHe} · ${timeLabel(item.ts)}${lbl}`;
 
     const actions = document.createElement('div');
@@ -368,7 +373,8 @@ function renderHistory() {
     playBtn.textContent = '🔊 השמע';
     playBtn.addEventListener('click', () => { unlockAudio(); speakText(item.translatedText, item.targetLang); });
 
-    if (item.source !== 'listen' && item.source !== 'camera' && isLang(item.sourceLang)) actions.appendChild(favBtn); // טקסט ארוך לא נכנס למועדפים
+    const longWrite = item.source === 'write' && item.originalText.length > 200;
+    if (item.source !== 'listen' && item.source !== 'camera' && !longWrite && isLang(item.sourceLang)) actions.appendChild(favBtn); // טקסט ארוך לא נכנס למועדפים
     actions.appendChild(playBtn);
     topRow.appendChild(badge);
     topRow.appendChild(actions);
@@ -513,7 +519,7 @@ function paintVerify(speaker, tone, text, back, backLang, alt, altLang, badge) {
 }
 
 function paintPron(speaker, he, roman) {
-  const p = speaker === 'A' ? el.pronA : el.pronB;
+  const p = pronOf(speaker);
   p.dir = 'rtl';
   p.textContent = 'הגייה (משוערת): ';
   const parts = [];
@@ -857,7 +863,7 @@ function whisperPrompt(lang) {
   const hotel = el.hotelInput.value.trim().slice(0, 80);
   if (!isLang(lang)) return hotel;
   const recent = state.history
-    .filter(h => h && (h.speaker === 'A' || h.speaker === 'B') && h.source !== 'listen' && h.source !== 'camera' && now - h.ts < 15 * 60000)
+    .filter(h => inConversation(h) && now - h.ts < 15 * 60000)
     .map(h => (h.sourceLang === lang ? h.originalText : h.targetLang === lang ? h.translatedText : ''))
     .filter(Boolean).slice(0, 2).reverse().map(t => String(t).slice(0, 120));
   return [hotel, ...recent].filter(Boolean).join('. ');
@@ -1438,7 +1444,7 @@ function applyFaceToFace() {
 
 let bigTextCurrentLang = 'en';
 // כפתור "חזור" של אנדרואיד סוגר חלון פתוח (תצוגה גדולה / מצב האזנה) במקום לצאת מהאפליקציה
-const overlayPushed = { big: false, listen: false, cam: false };
+const overlayPushed = { big: false, listen: false, cam: false, write: false };
 let ignorePops = 0;
 function pushOverlay(name) {
   if (overlayPushed[name]) return;
@@ -1486,12 +1492,14 @@ window.addEventListener('popstate', () => {
   if (!el.bigTextModal.classList.contains('hidden')) closeBigText(true);
   else if (cm.open) closeCam(true);
   else if (lm.open) closeListen(true);
+  else if (wm.open) closeWrite(true);
 });
 document.addEventListener('keydown', e => {
   if (e.key !== 'Escape') return;
   if (!el.bigTextModal.classList.contains('hidden')) closeBigText();
   else if (cm.open) closeCam();
   else if (lm.open) closeListen();
+  else if (wm.open) closeWrite();
 });
 
 /* ---------- מלון ---------- */
@@ -2288,6 +2296,339 @@ cEl.altBtn.addEventListener('click', async () => {
   }
 });
 
+/* ---------- ✍️ כתוב ותרגם: חלון כתיבה עם תרגום חי ---------- */
+const wEl = {
+  open: $('writeOpenBtn'), modal: $('writeModal'), close: $('writeCloseBtn'),
+  from: $('writeFrom'), to: $('writeTo'), swap: $('writeSwapBtn'), input: $('writeInput'),
+  status: $('writeStatus'), count: $('writeCount'), retry: $('writeRetryBtn'), clear: $('writeClearBtn'),
+  targetTag: $('writeTargetTag'), output: $('writeOutput'), nums: $('writeNums'), verify: $('writeVerify'), pron: $('writePron'),
+  speak: $('writeSpeakBtn'), big: $('writeBigBtn'), copy: $('writeCopyBtn'), share: $('writeShareBtn')
+};
+const WRITE_DEBOUNCE_MS = 900;   // מתרגמים כשהכתיבה נעצרת לרגע, לא על כל אות (כל בקשה נספרת במכסה)
+const WRITE_VERIFY_MS = 1500;    // בדיקת אמינות והגייה רק כשהתרגום נשאר על המסך, ולא על חצאי משפטים
+const WRITE_MAX = 3000;          // כמו maxlength של תיבת הכתיבה
+const WRITE_IDLE = 'התרגום יופיע כאן תוך כדי כתיבה.';
+const OUT_BASE = 'text-lg font-medium leading-relaxed whitespace-pre-line break-words';
+// res = התרגום שמוצג עכשיו: { src, from, to, text, source, origin, untranslated }
+// entry = רשומת ההיסטוריה של הטקסט הנוכחי. ממשיכים לכתוב או מתקנים: הרשומה מתעדכנת ולא נוספת חדשה.
+// picked = המשתמש בחר שפות בחלון. עד אז החלון עוקב אחרי השפות של דובר א׳ ודובר ב׳.
+// inflight = הבקשה שבדרך ({ key, promise }), כדי שלחיצה על כפתור לא תשלח את אותו טקסט פעמיים.
+// verifyDue = בדיקת האמינות של התרגום המוצג עוד לא רצה (החלון נסגר לפניה). רצה כשפותחים שוב.
+const wm = { open: false, timer: 0, verifyTimer: 0, res: null, entry: null, picked: false, inflight: null, verifyDue: false, fullH: 0, vvW: 0, swapping: false };
+
+wEl.to.innerHTML = el.langA.innerHTML;
+wEl.from.innerHTML = '<option value="auto">🌐 זיהוי אוטומטי</option>' + el.langA.innerHTML;
+if (navigator.share) wEl.share.classList.remove('hidden');
+
+const writeLangs = () => ({ from: wEl.from.value, to: wEl.to.value });
+const writeKey = (text, from, to) => `${from}|${to}|${text}`;
+// התרגום שמוצג מתאים בדיוק למה שכתוב עכשיו ולשפות שנבחרו
+function writeCurrent() {
+  const r = wm.res, { from, to } = writeLangs();
+  return r && r.src === wEl.input.value.trim() && r.from === from && r.to === to ? r : null;
+}
+// אותו טקסט שממשיכים לכתוב או מתקנים (לפחות חצי ממנו זהה מההתחלה), ולא טקסט אחר שהודבק במקומו
+function sameText(a, b) {
+  const n = Math.min(a.length, b.length);
+  let i = 0;
+  while (i < n && a[i] === b[i]) i++;
+  return n > 0 && i >= n / 2;
+}
+// זכר ונקבה: בדרך כלל כותב בעל הטלפון (דובר א׳) אל הצד השני. כשמתרגמים לשפה של דובר א׳, למשל הודעה שהתקבלה, הכותב הוא הצד השני.
+function writeGender(from, to) {
+  const w = to === el.langA.value && from !== el.langA.value ? 'B' : 'A';
+  return { speaker: gender[w], listener: gender[other(w)] };
+}
+
+function applyWriteLangs() {
+  const { from, to } = writeLangs();
+  const src = isLang(from) ? LANGUAGES[from] : null;
+  wEl.input.dir = src ? src.dir : 'auto';
+  if (src) wEl.input.lang = src.speechCode; else wEl.input.removeAttribute('lang');
+  wEl.targetTag.textContent = isLang(to) ? `תרגום ל${LANGUAGES[to].nameHe}:` : 'תרגום:';
+}
+function updateWriteCount() {
+  const n = wEl.input.value.length;
+  wEl.count.classList.toggle('hidden', n < WRITE_MAX - 500);
+  wEl.count.textContent = `${n}/${WRITE_MAX}`;
+}
+function setWriteStatus(text, tone = 'info', retry = false) {
+  wEl.status.className = `text-xs min-w-0 ${tone === 'error' ? 'text-rose-300' : tone === 'warn' ? 'text-amber-300' : 'text-slate-400'}`;
+  wEl.status.textContent = text;
+  wEl.retry.classList.toggle('hidden', !retry);
+}
+// מחיר, שעה או טלפון שהשתנו בתרגום: שורת אזהרה קבועה בתוך החלון, ליד התרגום (הודעה בתחתית המסך מוסתרת מאחורי המקלדת)
+function paintWriteNums(r) {
+  const mm = r && !r.untranslated ? numberMismatch(r.src, r.text) : null;
+  wEl.nums.classList.toggle('hidden', !mm);
+  if (!mm) { wEl.nums.textContent = ''; return; }
+  const f = a => (a.length ? a.map(n => `⁦${n}⁩`).join(', ') : '—');
+  wEl.nums.textContent = `⚠ בדוק מספרים. במקור: ${f(mm.source)} · בתרגום: ${f(mm.translated)}. אם זה מחיר, שעה או טלפון, אמת לפני ששולחים או מראים.`;
+}
+function showWriteIdle() {
+  wm.res = null;
+  wm.verifyDue = false;
+  clearTimeout(wm.verifyTimer);
+  wEl.output.className = `${OUT_BASE} text-slate-500`;
+  wEl.output.textContent = WRITE_IDLE;
+  wEl.output.dir = 'rtl';
+  wEl.output.removeAttribute('lang');
+  paintWriteNums(null);
+  hideVerify('W');
+  setWriteStatus('');
+}
+
+// שמירה בהיסטוריה (מתוך כפתור, סגירה, ניקוי או טקסט אחר שהודבק). טקסט שממשיכים לכתוב או מתקנים מעדכן את אותה רשומה,
+// כדי שהתרגום החי לא ימלא את ההיסטוריה בחצאי משפטים.
+function commitWrite() {
+  const r = wm.res;
+  if (!r || !r.text || r.untranslated || r.source === 'same' || !isLang(r.to)) return;
+  const e = wm.entry;
+  const mine = e && state.history.includes(e) && e.sourceLang === r.from && e.targetLang === r.to;
+  if (mine && e.originalText === r.src && e.translatedText === r.text) return;
+  if (mine && sameText(e.originalText, r.src)) {
+    Object.assign(e, { originalText: r.src, translatedText: r.text, ts: Date.now() });
+    state.history = [e, ...state.history.filter(h => h !== e)];
+    saveHistory();
+    renderHistory();
+    return;
+  }
+  addHistoryEntry('A', r.from, r.to, r.src, r.text, 'write');
+  wm.entry = state.history[0];
+}
+
+function scheduleWrite(ms = WRITE_DEBOUNCE_MS) {
+  clearTimeout(wm.timer);
+  clearTimeout(wm.verifyTimer);
+  wm.timer = setTimeout(runWrite, ms);
+}
+// מתרגם את מה שכתוב עכשיו. אם בדיוק הטקסט הזה כבר בדרך, מחכים לאותה בקשה ולא שולחים שוב.
+function runWrite() {
+  clearTimeout(wm.timer);
+  const text = wEl.input.value.trim();
+  const { from, to } = writeLangs();
+  if (!text) { ++state.reqId.W; wm.inflight = null; showWriteIdle(); return Promise.resolve(); }
+  if (writeCurrent()) return Promise.resolve(); // כבר מתורגם ומוצג
+  const key = writeKey(text, from, to);
+  if (wm.inflight && wm.inflight.key === key) return wm.inflight.promise;
+  const myReq = ++state.reqId.W;
+  hideVerify('W');
+  if (from === to) {
+    wm.inflight = null;
+    showWriteIdle();
+    setWriteStatus('שפת הכתיבה ושפת התרגום זהות. בחר שפה אחרת ב"מתרגם ל:".', 'warn');
+    return Promise.resolve();
+  }
+  if (wm.res) wEl.output.classList.add('write-stale');
+  setWriteStatus('מתרגם...');
+  const promise = (async () => {
+    try {
+      // cache: false – חצאי משפטים מהכתיבה לא נכנסים לזיכרון התרגומים (300 משפטים), כדי לא לדחוק משם משפטים מהשיחה שעובדים בלי רשת
+      const r = await translate(text, from, to, {
+        gender: writeGender(from, to), cache: false,
+        onBackup: () => { if (myReq === state.reqId.W) setWriteStatus('מתרגם... (מנסה שירות גיבוי)'); }
+      });
+      if (myReq !== state.reqId.W) return;
+      showWriteResult({ src: text, from, to, text: r.text, source: r.source, origin: r.origin, untranslated: !!r.untranslated }, myReq);
+      warnGroqKeyOnce();
+    } catch (err) {
+      if (myReq !== state.reqId.W) return;
+      wm.res = null;
+      wEl.output.className = `${OUT_BASE} text-slate-500`;
+      wEl.output.textContent = WRITE_IDLE;
+      wEl.output.dir = 'rtl';
+      paintWriteNums(null);
+      setWriteStatus((err && err.message) || 'שגיאה בתרגום.', 'error', true);
+    } finally {
+      if (wm.inflight && wm.inflight.key === key) wm.inflight = null;
+    }
+  })();
+  wm.inflight = { key, promise };
+  return promise;
+}
+function showWriteResult(r, myReq) {
+  wm.res = r;
+  const cfg = LANGUAGES[r.to];
+  wEl.output.className = `${OUT_BASE} text-emerald-300`;
+  wEl.output.textContent = r.text;
+  paintWriteNums(r);
+  if (r.untranslated) {
+    // כל המנועים החזירו טקסט שלא בשפת היעד: מוצג כתקלה, לא מושמע ולא נשמר
+    wEl.output.classList.add('out-failed');
+    wEl.output.dir = 'auto';
+    wEl.output.removeAttribute('lang');
+    setWriteStatus('');
+    paintVerify('W', 'warn', `⚠ כנראה לא תורגם ל${cfg.nameHe}: חזר הטקסט המקורי או שפה אחרת. אל תציג את זה לאף אחד. נסה שוב או נסח אחרת.`);
+    return;
+  }
+  wEl.output.dir = cfg.dir;
+  wEl.output.lang = cfg.speechCode;
+  // המשיכו לכתוב בזמן שהתשובה הייתה בדרך: התרגום הזה כבר לא של מה שכתוב עכשיו
+  if (!writeCurrent()) wEl.output.classList.add('write-stale');
+  setWriteStatus(r.source === 'phrasebook' ? 'מהשיחון (עובד גם בלי אינטרנט)' : r.source === 'prepared' ? 'הוכן מראש (עובד גם בלי אינטרנט)' : '');
+  wm.verifyDue = true;
+  if (!wm.open) { commitWrite(); return; } // החלון נסגר לפני שהתרגום הגיע: נשמר, והבדיקה תרוץ כשיפתחו שוב
+  scheduleWriteVerify(myReq);
+}
+// בדיקת אמינות והגייה רק כשהכתיבה נעצרה, כדי לא לשלוח בקשות על חצאי משפטים
+function scheduleWriteVerify(myReq) {
+  clearTimeout(wm.verifyTimer);
+  wm.verifyTimer = setTimeout(() => {
+    const r = wm.res;
+    if (!wm.open || myReq !== state.reqId.W || !r || r.untranslated) return;
+    wm.verifyDue = false;
+    runVerify('W', r.src, r.from, r.text, r.to, r.origin || r.source, myReq);
+  }, WRITE_VERIFY_MS);
+}
+
+// כשהמקלדת פתוחה, החלון מתכווץ לגובה שנשאר מעליה, כדי שהטקסט, התרגום והכפתורים יישארו על המסך בזמן הכתיבה.
+// הגובה המלא נמדד כשהמקלדת סגורה (הכי גבוה שנראה), כי בחלק מהדפדפנים גם innerHeight מתכווץ עם המקלדת.
+function fitWrite() {
+  const vv = window.visualViewport;
+  const s = wEl.modal.style;
+  if (!wm.open || !vv || Math.abs((vv.scale || 1) - 1) > 0.01) {
+    s.top = s.height = s.bottom = '';
+    wEl.modal.classList.remove('write-kb');
+    return;
+  }
+  if (Math.abs(vv.width - wm.vvW) > 1) { wm.vvW = vv.width; wm.fullH = 0; } // סיבוב המסך: מודדים מחדש
+  wm.fullH = Math.max(wm.fullH, vv.height, window.innerHeight);
+  s.top = `${vv.offsetTop}px`;
+  s.height = `${vv.height}px`;
+  s.bottom = 'auto';
+  wEl.modal.classList.toggle('write-kb', vv.height < wm.fullH * 0.8);
+}
+if (window.visualViewport) {
+  window.visualViewport.addEventListener('resize', fitWrite);
+  window.visualViewport.addEventListener('scroll', fitWrite);
+}
+
+function openWrite() {
+  if (wm.open) return;
+  stopRecognition();
+  stopAutoTalk();
+  stopSpeaking();
+  if (!wm.picked) { wEl.from.value = el.langA.value; wEl.to.value = el.langB.value; }
+  wm.open = true;
+  wEl.modal.classList.remove('hidden');
+  pushOverlay('write');
+  placeBanner();
+  applyWriteLangs();
+  updateWriteCount();
+  fitWrite();
+  // הטקסט נשאר מהפעם הקודמת. אם השפות השתנו מאז, או שהתרגום לא הספיק להגיע, מתרגמים שוב.
+  if (wEl.input.value.trim() && !writeCurrent()) scheduleWrite(0);
+  else if (wm.verifyDue && writeCurrent()) scheduleWriteVerify(state.reqId.W);
+  try { wEl.input.focus({ preventScroll: true }); } catch { /* ignore */ }
+  keepScreenOn();
+}
+function closeWrite(fromPopState) {
+  if (!wm.open) return;
+  commitWrite();
+  wm.open = false;
+  clearTimeout(wm.verifyTimer); // בלי בדיקות ובקשות ל-Gemini כשהחלון סגור. תרגום שעוד בדרך יגיע ויישמר בהיסטוריה.
+  try { wEl.input.blur(); } catch { /* ignore */ }
+  wEl.modal.classList.add('hidden');
+  fitWrite();
+  placeBanner();
+  popOverlay('write', fromPopState);
+}
+// keepInput: המשתמש מחק בעצמו (נשארו אולי רק רווחים), ולכן לא נוגעים במה שבתיבה
+function clearWrite(keepInput = false) {
+  commitWrite();
+  clearTimeout(wm.timer);
+  ++state.reqId.W;
+  wm.inflight = null;
+  wm.entry = null; // הטקסט הבא הוא רשומה חדשה בהיסטוריה
+  if (!keepInput) wEl.input.value = '';
+  updateWriteCount();
+  showWriteIdle();
+}
+
+// "השמע", "הגדל", "העתק" ו"שתף" עובדים על התרגום של מה שכתוב עכשיו. מחזיר את התרגום או null.
+// waitOk: מותר לחכות לתרגום (השמעה, הגדלה). העתקה ושיתוף לא מחכים לרשת, כי הדפדפן חוסם אותם אחרי המתנה.
+async function writeReady(waitOk) {
+  if (!wEl.input.value.trim()) { showBanner('כתוב קודם משהו בחלון.', 'info'); return null; }
+  if (!writeCurrent()) {
+    if (!waitOk) { runWrite(); showBanner('התרגום מתעדכן. לחץ שוב בעוד רגע.', 'info'); return null; }
+    await runWrite();
+  }
+  const r = writeCurrent();
+  if (!r) { if (!wEl.status.textContent) showBanner('התרגום עוד לא התקבל. נסה שוב בעוד רגע.', 'info'); return null; }
+  if (r.untranslated) { showBanner('התרגום לא התקבל, ולכן אין מה להציג. נסה שוב או נסח אחרת.', 'warn'); return null; }
+  commitWrite();
+  return r;
+}
+
+wEl.open.addEventListener('click', () => { unlockAudio(); openWrite(); });
+wEl.close.addEventListener('click', () => closeWrite());
+wEl.input.addEventListener('input', () => {
+  updateWriteCount();
+  const text = wEl.input.value.trim();
+  if (!text) { clearWrite(true); return; } // מחקו הכל: הטקסט הבא יהיה רשומה חדשה
+  // טקסט אחר הודבק במקום הקודם: התרגום הקודם (שכבר ראו) נשמר בהיסטוריה, והחדש יהיה רשומה חדשה
+  if (wm.res && !sameText(wm.res.src, text)) { commitWrite(); wm.entry = null; }
+  if (wm.res && !writeCurrent()) wEl.output.classList.add('write-stale');
+  scheduleWrite();
+});
+for (const sel of [wEl.from, wEl.to]) {
+  sel.addEventListener('change', () => { wm.picked = true; commitWrite(); applyWriteLangs(); scheduleWrite(0); });
+}
+// החלפת כיוון, כמו ב-Google Translate: התרגום עובר לחלון הכתיבה, וכך רואים גם את התרגום החוזר.
+// אם הטקסט עוד לא תורגם, מתרגמים קודם. בלי תרגום לא מחליפים, אחרת הטקסט יתורגם כאילו הוא בשפה השנייה.
+wEl.swap.addEventListener('click', async () => {
+  if (wm.swapping) return;
+  wm.swapping = true;
+  try {
+    const hasText = !!wEl.input.value.trim();
+    if (hasText && !writeCurrent()) await runWrite();
+    const r = writeCurrent();
+    if (hasText && (!r || r.untranslated)) {
+      if (!wEl.status.textContent || r) setWriteStatus('אפשר להחליף כיוון אחרי שהטקסט מתורגם.', 'warn', !r);
+      return;
+    }
+    const { from, to } = writeLangs();
+    commitWrite();
+    wEl.from.value = to;
+    wEl.to.value = isLang(from) ? from : (to === 'he' ? 'en' : 'he'); // מזיהוי אוטומטי: לא יודעים מה הייתה השפה
+    if (r) wEl.input.value = r.text;
+    wm.picked = true;
+    wm.entry = null;
+    applyWriteLangs();
+    updateWriteCount();
+    scheduleWrite(0);
+  } finally { wm.swapping = false; }
+});
+wEl.clear.addEventListener('click', () => { clearWrite(); try { wEl.input.focus({ preventScroll: true }); } catch { /* ignore */ } });
+wEl.retry.addEventListener('click', () => { wm.res = null; runWrite(); });
+wEl.speak.addEventListener('click', async () => {
+  unlockAudio();
+  const r = await writeReady(true);
+  if (!r) return;
+  // מחיר, שעה או טלפון שהשתנו בתרגום: לא מקריאים בלי אישור
+  if (!warnNumbers(r.src, r.text, r.to, true)) speakText(r.text, r.to);
+});
+wEl.big.addEventListener('click', async () => {
+  const r = await writeReady(true);
+  if (!r) return;
+  showBigText({ text: r.text, langKey: r.to, src: r.src, srcLang: r.from, flip: false });
+  warnNumbers(r.src, r.text, r.to, false);
+});
+wEl.copy.addEventListener('click', async () => {
+  const r = await writeReady(false);
+  if (!r) return;
+  copyOutput(null, wEl.copy, r.text);
+  warnNumbers(r.src, r.text, r.to, false);
+});
+wEl.share.addEventListener('click', async () => {
+  const r = await writeReady(false);
+  if (!r) return;
+  warnNumbers(r.src, r.text, r.to, false);
+  navigator.share({ text: r.text }).catch(e => {
+    if (e && e.name === 'NotAllowedError') showBanner('הטלפון לא פתח את השיתוף. לחץ שוב על "שתף".', 'info');
+  });
+});
+
 /* ---------- "שתף אל המתורגמן" ---------- */
 const HEBREW_CHARS = /[֐-׿]/g;
 // הודעה ששותפה מתורגמת בחלקים של עד 4,000 יחידות UTF-16, חלק אחרי חלק, כדי שלא ייחתך אף משפט בלי שיודעים
@@ -2867,10 +3208,10 @@ if ('serviceWorker' in navigator) {
   // מרעננים לבד רק כשבאמת לא משתמשים באפליקציה. אחרת שואלים.
   const busy = () => {
     const a = document.activeElement;
-    return !!state.activeMic || state.pending.A || state.pending.B || el.settings.open || isSpeaking() || lm.open || cm.open || wState.auto.on || !!wState.session ||
+    return !!state.activeMic || state.pending.A || state.pending.B || el.settings.open || isSpeaking() || lm.open || cm.open || wm.open || wState.auto.on || !!wState.session ||
       !el.bigTextModal.classList.contains('hidden') || (a && (a.tagName === 'TEXTAREA' || a.tagName === 'INPUT')) ||
       // תרגום שמוצג על המסך (אולי למישהו מולך): לא מרעננים לבד, רק מציעים "רענן עכשיו"
-      !!state.lastTranslated.A || !!state.lastTranslated.B || !!el.inputA.value.trim() || !!el.inputB.value.trim() ||
+      !!state.lastTranslated.A || !!state.lastTranslated.B || !!el.inputA.value.trim() || !!el.inputB.value.trim() || !!wEl.input.value.trim() ||
       Date.now() - lastActivity < 2 * 60 * 1000;
   };
   navigator.serviceWorker.addEventListener('controllerchange', () => {
