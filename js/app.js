@@ -2347,7 +2347,7 @@ const wEl = {
   speak: $('writeSpeakBtn'), big: $('writeBigBtn'), copy: $('writeCopyBtn'), share: $('writeShareBtn')
 };
 const WRITE_DEBOUNCE_MS = 900;   // מתרגמים כשהכתיבה נעצרת לרגע, לא על כל אות (כל בקשה נספרת במכסה)
-const WRITE_VERIFY_MS = 1500;    // בדיקת אמינות והגייה רק כשהתרגום נשאר על המסך, ולא על חצאי משפטים
+const WRITE_VERIFY_MS = 3000;    // בדיקת אמינות והגייה רק כשהתרגום נשאר על המסך, ולא על חצאי משפטים
 const WRITE_MAX = 3000;          // כמו maxlength של תיבת הכתיבה
 const WRITE_IDLE = 'התרגום יופיע כאן תוך כדי כתיבה.';
 const OUT_BASE = 'text-lg font-medium leading-relaxed whitespace-pre-line break-words';
@@ -2450,7 +2450,18 @@ function runWrite() {
   const text = wEl.input.value.trim();
   const { from, to } = writeLangs();
   if (!text) { ++state.reqId.W; wm.inflight = null; showWriteIdle(); return Promise.resolve(); }
-  if (writeCurrent()) return Promise.resolve(); // כבר מתורגם ומוצג
+  if (writeCurrent()) {
+    // כבר מתורגם ומוצג. בקשה שעוד בדרך היא של טקסט שנמחק או של שפה שהוחלפה וחזרה: מבטלים אותה,
+    // כדי שהתשובה המאוחרת שלה לא תחליף את התרגום הנכון
+    if (wm.inflight) {
+      ++state.reqId.W;
+      wm.inflight = null;
+      setWriteStatus('');
+      if (wm.open) { wm.verifyDue = true; scheduleWriteVerify(state.reqId.W); } // הבקשה שבוטלה הסתירה את הבדיקה
+    }
+    wEl.output.classList.remove('write-stale');
+    return Promise.resolve();
+  }
   const key = writeKey(text, from, to);
   if (wm.inflight && wm.inflight.key === key) return wm.inflight.promise;
   const myReq = ++state.reqId.W;
@@ -2611,6 +2622,7 @@ wEl.input.addEventListener('input', () => {
   // טקסט אחר הודבק במקום הקודם: התרגום הקודם (שכבר ראו) נשמר בהיסטוריה, והחדש יהיה רשומה חדשה
   if (wm.res && !sameText(wm.res.src, text)) { commitWrite(); wm.entry = null; }
   if (wm.res && !writeCurrent()) wEl.output.classList.add('write-stale');
+  else if (writeCurrent()) wEl.output.classList.remove('write-stale'); // הקלידו ומחקו: התרגום שמוצג שוב נכון
   scheduleWrite();
 });
 for (const sel of [wEl.from, wEl.to]) {
@@ -2695,7 +2707,8 @@ async function handleSharedText(text) {
 }
 // הודעה ארוכה: כל חלק מתורגם בבקשה משלו, והתוצאה מוצגת כתרגום אחד. אם חלק נכשל, מוצג מה שתורגם,
 // ונאמר במפורש שההמשך לא תורגם, עם כפתור לתרגם אותו.
-async function runSharedParts(speaker, parts, from, to) {
+// prior: חלקים שכבר תורגמו בסבב קודם ("תרגם את ההמשך"), כדי שההמשך יתווסף אליהם ולא יחליף אותם
+async function runSharedParts(speaker, parts, from, to, prior = { src: [], out: [] }) {
   const myReq = beginRequest(speaker);
   const current = () => myReq === state.reqId[speaker];
   setOutputStatus(speaker, 'translating');
@@ -2703,7 +2716,7 @@ async function runSharedParts(speaker, parts, from, to) {
   const n = parts.length, outs = [];
   let source = '', err = null;
   for (let i = 0; i < n; i++) {
-    showBanner(`מתרגם הודעה ארוכה ששותפה: חלק ${i + 1} מתוך ${n}...`, 'info', { sticky: true, tag: 'share' });
+    showBanner(`מתרגם הודעה ארוכה ששותפה: חלק ${prior.src.length + i + 1} מתוך ${prior.src.length + n}...`, 'info', { sticky: true, tag: 'share' });
     try {
       const r = await translate(parts[i], from, to, translateOpts(speaker));
       if (!current()) return;
@@ -2720,13 +2733,15 @@ async function runSharedParts(speaker, parts, from, to) {
   if (bannerTag === 'share') hideBanner();
   if (!outs.length) { setOutputStatus(speaker, 'failed'); showBanner((err && err.message) || 'אירעה שגיאה בתרגום.', 'error'); return; }
   const done = outs.length;
-  finishResult(speaker, parts.slice(0, done).join('\n'), from, outs.join('\n'), to, source, from, false);
+  const allSrc = [...prior.src, ...parts.slice(0, done)], allOut = [...prior.out, ...outs];
+  const total = prior.src.length + n, doneAll = allSrc.length;
+  finishResult(speaker, allSrc.join('\n'), from, allOut.join('\n'), to, source, from, false);
   if (done < n) {
     const rest = parts.slice(done);
-    showBanner(`⚠ תורגמו ${done} מתוך ${n} חלקים של ההודעה. ההמשך לא תורגם${err && err.message ? ` (${err.message})` : ''}.`, 'warn',
-      { action: { label: 'תרגם את ההמשך', fn: () => runSharedParts(speaker, rest, from, to) } });
+    showBanner(`⚠ תורגמו ${doneAll} מתוך ${total} חלקים של ההודעה. ההמשך לא תורגם${err && err.message ? ` (${err.message})` : ''}.`, 'warn',
+      { action: { label: 'תרגם את ההמשך', fn: () => runSharedParts(speaker, rest, from, to, { src: allSrc, out: allOut }) } });
   } else {
-    showBanner(`ההודעה ששותפה תורגמה במלואה, ב-${n} חלקים.`, 'info', { priority: 0 });
+    showBanner(`ההודעה ששותפה תורגמה במלואה, ב-${total} חלקים.`, 'info', { priority: 0 });
   }
 }
 
@@ -3036,6 +3051,16 @@ async function saveGemini() {
 }
 mEl.save.addEventListener('click', saveGemini);
 mEl.input.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); saveGemini(); } });
+// מפתח שהודבק ולא נלחץ "שמור ובדוק" (למשל נגעו מחוץ לחלון כדי להוריד את המקלדת): נשמר בסגירת ההגדרות.
+// שדה ריק לא מוחק מפתח בסגירה; מחיקה רק בלחיצה על השמירה.
+el.settings.addEventListener('close', () => {
+  const saved = [];
+  const g = gEl.input.value.trim();
+  if (g && g !== getGroqKey() && looksLikeGroqKey(g)) { saveGroq(); saved.push('Groq'); }
+  const m = normalizeGeminiKey(mEl.input.value);
+  if (m && m !== getGeminiKey() && m.length >= 24 && !/^gsk_/.test(m)) { saveGemini(); saved.push('Gemini'); }
+  if (saved.length) showBanner(`מפתח ${saved.join(' ו-')} שהודבק נשמר. אם הוא לא עובד, תופיע הודעה בהגדרות.`, 'info');
+});
 mEl.assist.checked = geminiAssistOn();
 mEl.assist.addEventListener('change', () => setGeminiAssist(mEl.assist.checked));
 
