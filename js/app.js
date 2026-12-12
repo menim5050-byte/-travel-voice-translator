@@ -472,7 +472,8 @@ function warnNumbers(srcText, out, to, wantSpeak) {
   const f = a => (a.length ? a.map(n => `\u2066${n}\u2069`).join(', ') : '—');
   const tail = wantSpeak ? ' התרגום לא הוקרא.' : '';
   showBanner(`⚠ בדוק מספרים. במקור: ${f(mm.source)} · בתרגום: ${f(mm.translated)}. אם מדובר במחיר, בשעה או בטלפון, אמת אותם.${tail}`, 'warn',
-    wantSpeak ? { action: { label: '🔊 הקרא בכל זאת', fn: () => { unlockAudio(); speakText(out, to); } } } : { ms: 15000 });
+    // תווית: הודעת "אין חיבור" או חזרת הרשת לא מוחקות את האזהרה על מחיר או שעה
+    wantSpeak ? { tag: 'numbers', action: { label: '🔊 הקרא בכל זאת', fn: () => { unlockAudio(); speakText(out, to); } } } : { tag: 'numbers', ms: 15000 });
   return true;
 }
 
@@ -574,13 +575,14 @@ async function runTranslation(speaker, text, from, to, { forceSpeak = false, rem
     const r = await translate(text, from, to, { onBackup: () => { if (current()) setOutputStatus(speaker, 'backup'); }, ...translateOpts(speaker) });
     if (!current()) return;
     state.pending[speaker] = false;
+    if (bannerTag === 'translate-error') hideBanner(); // הודעת כישלון קודמת כבר לא נכונה
     finishResult(speaker, text, rememberLang, r.text, to, r.source, from, forceSpeak, { untranslated: !!r.untranslated, origin: r.origin });
     warnGroqKeyOnce();
   } catch (err) {
     if (!current()) return;
     state.pending[speaker] = false;
     setOutputStatus(speaker, 'failed');
-    showBanner(err.message || 'אירעה שגיאה בתרגום.', 'error');
+    showBanner(err.message || 'אירעה שגיאה בתרגום.', 'error', { tag: 'translate-error' });
   }
 }
 
@@ -647,6 +649,7 @@ const MIC_ERRORS = {
   'service-not-allowed': 'זיהוי הדיבור חסום בדפדפן הזה. הקלד טקסט או השתמש בדיקטציה של המקלדת.',
   'no-speech': 'לא זוהה דיבור. נסה לדבר קרוב יותר למיקרופון.',
   'network': 'זיהוי הדיבור דורש חיבור לאינטרנט.',
+  'audio-capture': 'המיקרופון תפוס על ידי אפליקציה אחרת (למשל שיחה). סגור אותה ונסה שוב.',
   'language-not-supported': 'שפת הדיבור הזו אינה נתמכת בזיהוי הדיבור של המכשיר. אפשר להקליד.',
   'unsupported': 'זיהוי דיבור אינו נתמך בדפדפן זה. ניתן להקליד טקסט או להשתמש במשפטים המהירים.',
   'start-failed': 'לא ניתן להפעיל את המיקרופון כרגע.'
@@ -667,6 +670,7 @@ function resetMicButton(speaker) {
 }
 function resetMicButtons() { resetMicButton('A'); resetMicButton('B'); }
 
+let warnedNoWhisperKey = false;
 function stopRecognition() {
   const s = state.micSession;
   state.micSession = null;
@@ -680,6 +684,10 @@ function toggleMic(speaker) {
   unlockAudio(); // חייב להיקרא מתוך לחיצה, אחרת נייד יחסום את ההקראה
   stopSpeaking();
   keepScreenOn();
+  if (wState.engine === 'whisper' && speechSupport.stt && !getGroqKey() && !warnedNoWhisperKey) {
+    warnedNoWhisperKey = true;
+    showBanner('בהגדרות נבחר Whisper אבל אין מפתח Groq, ולכן המיקרופון משתמש בזיהוי הדיבור של הטלפון.', 'info');
+  }
   if (useWhisperFor(langOf(speaker))) { toggleWhisperMic(speaker); return; }
   if (!speechSupport.stt) { showBanner(MIC_ERRORS.unsupported + ' עם מפתח Groq בהגדרות אפשר לדבר דרך Whisper.', 'warn'); return; }
   stopAutoTalk();
@@ -717,8 +725,12 @@ function toggleMic(speaker) {
       if (code === 'aborted') return;
       // הזיהוי של הדפדפן לא עובד כאן, אבל יש מפתח Groq ואינטרנט: עוברים ל-Whisper
       const online = typeof navigator === 'undefined' || navigator.onLine !== false;
-      if (getGroqKey() && online && (code === 'network' || code === 'service-not-allowed' || code === 'language-not-supported')) {
-        if (code === 'language-not-supported') sttFallback.langs.add(langKey); else sttFallback.all = true;
+      // תקלת רשת אחת (נדידה, Wi-Fi חלש) לא מעבירה הכול ל-Whisper: רק שתי תקלות רצופות, ולזמן מוגבל
+      if (code === 'network') sttFallback.netFails++;
+      const netGiveUp = code === 'network' && sttFallback.netFails >= 2;
+      if (getGroqKey() && online && (netGiveUp || code === 'service-not-allowed' || code === 'language-not-supported')) {
+        if (code === 'language-not-supported') sttFallback.langs.add(langKey);
+        else { sttFallback.all = true; sttFallback.netSince = code === 'network' ? Date.now() : 0; }
         showBanner(`זיהוי הדיבור של הדפדפן לא עובד כאן${code === 'language-not-supported' ? ` ב${LANGUAGES[langKey].nameHe}` : ''}. עברתי ל-Whisper (דרך Groq). לחץ שוב על המיקרופון.`, 'warn');
         return;
       }
@@ -730,6 +742,13 @@ function toggleMic(speaker) {
       const busy = state.activeMic === speaker; // אותו דובר כבר מאזין שוב
       if (!busy) interimEl.textContent = '';
       if (!captured) return;
+      sttFallback.netFails = 0;
+      // השפה הוחלפה (⇄ או בחירה) באמצע ההאזנה: הטקסט נקלט בשפה הקודמת, ותרגום שלו כאילו נאמר בחדשה יהיה שגוי
+      if (langOf(speaker) !== langKey) {
+        if (!busy) interimEl.textContent = '';
+        showBanner('השפה הוחלפה באמצע ההאזנה, ולכן מה שנקלט לא תורגם. לחץ על המיקרופון ודבר שוב.', 'warn');
+        return;
+      }
       if (!busy) inputEl.value = captured;
       if (el.autoTranslateOnStop.checked) handleTranslate(speaker, captured);
       else if (!busy) interimEl.textContent = micText(speaker, 'captured');
@@ -750,9 +769,20 @@ const wState = {
   auto: { on: false, run: 0 }
 };
 // זיהוי הדיבור של הדפדפן לא קיים או לא עובד (למשל ב-Brave): עם מפתח Groq עוברים ל-Whisper לבד, עד סוף השימוש
-const sttFallback = { all: false, langs: new Set() };
+// netSince: המעבר נבע מתקלות רשת. אחרי 10 דקות או כשהרשת חוזרת מנסים שוב את זיהוי הטלפון.
+const sttFallback = { all: false, langs: new Set(), netFails: 0, netSince: 0 };
+function resetNetFallback() { if (sttFallback.netSince) { sttFallback.all = false; sttFallback.netSince = 0; } sttFallback.netFails = 0; }
+// Whisper נבחר אבל לא זמין (אין מפתח, מפתח נדחה, מכסה נגמרה): מכפתורי הדוברים עוברים לזיהוי של הטלפון במקום שהמיקרופון ייתקע.
+// מפתח שנדחה: עד שמחליפים מפתח. מכסה: חצי שעה.
+const whisperDown = { key: null, until: 0 };
+function whisperUnavailable() {
+  if (!getGroqKey()) return true;
+  if (whisperDown.key !== null && whisperDown.key !== getGroqKey()) { whisperDown.key = null; whisperDown.until = 0; }
+  return whisperDown.key !== null && Date.now() < whisperDown.until;
+}
 function useWhisperFor(langKey) {
-  if (wState.engine === 'whisper') return true;
+  if (wState.engine === 'whisper') return !(speechSupport.stt && whisperUnavailable());
+  if (sttFallback.netSince && Date.now() - sttFallback.netSince > 10 * 60000) resetNetFallback();
   return !!getGroqKey() && (!speechSupport.stt || sttFallback.all || sttFallback.langs.has(langKey));
 }
 const aEl = { btn: $('autoTalkBtn'), label: $('autoTalkLabel'), loop: $('autoTalkLoop'), status: $('autoTalkStatus'), wrap: $('autoTalkWrap') };
@@ -895,7 +925,10 @@ async function whisperUtterance({ speaker, auto, onState, fresh }) {
   if (wState.session === session) wState.session = null;
   // בלי מד עוצמה (metered=false) אי אפשר לדעת אם דיברו: הקלטה של יותר משנייה נשלחת לתמלול
   const unknown = res.metered === false && res.ms > 800;
-  if (!res.blob || (!res.hadSpeech && !res.maybeSpeech && !unknown && !(res.reason === 'user' && res.ms > 800))) {
+  // עצירה ידנית בלי שזוהה דיבור: נשלחת לתמלול רק אם נקלט קול כלשהו מעל סף הדיבור (דיבור שקט מאוד).
+  // הקלטה שקטה לגמרי לא נשלחת, כי Whisper נוטה להמציא ממנה משפט ("תודה רבה") שהיה מתורגם ומוקרא.
+  const quietButHeard = res.reason === 'user' && res.ms > 800 && (res.metered === false || peak >= 0.12);
+  if (!res.blob || (!res.hadSpeech && !res.maybeSpeech && !unknown && !quietButHeard)) {
     if (onState) onState('empty');
     return { text: '', langKey: null, empty: true };
   }
@@ -912,7 +945,7 @@ async function whisperUtterance({ speaker, auto, onState, fresh }) {
   }
 }
 async function transcribeTake(take) {
-  const r = await transcribe(take.blob, { langKey: take.asked, filename: `speech.${extFor(take.blob.type)}`, models: CONVERSATION_MODELS, filterDubious: true, prompt: whisperPrompt(take.asked) });
+  const r = await transcribe(take.blob, { langKey: take.asked, filename: `speech.${extFor(take.blob.type)}`, models: CONVERSATION_MODELS, filterDubious: true, prompt: take.ms != null && take.ms < 1500 ? '' : whisperPrompt(take.asked) });
   const text = String(r.text || '').trim();
   // תמלול ישן שהגיע באיחור לא מחליף את הפרטים של ההקלטה החדשה ברצועה
   if (!take.fresh || take.fresh()) setLastRecording({ blob: take.blob, peak: take.peak, ms: take.ms, asked: take.asked, model: r.model, detected: r.detectedName, dropped: r.dropped, text, confidence: r.confidence });
@@ -920,6 +953,14 @@ async function transcribeTake(take) {
 }
 // ההקלטה נשמרה בטלפון: כפתור "נסה שוב" שולח אותה שוב, בלי לדבר שוב
 function offerRetry(failed, onText) {
+  const code = failed.error && failed.error.code;
+  // "נסה שוב" לא יעזור כשהמפתח נדחה או שהמכסה נגמרה: עוברים לזיהוי של הטלפון (אם יש)
+  if ((code === 'auth' || code === 'limit') && speechSupport.stt) {
+    whisperDown.key = getGroqKey();
+    whisperDown.until = code === 'limit' ? Date.now() + 30 * 60000 : Infinity;
+    showBanner(`${failed.error.message} עד אז כפתורי המיקרופון עוברים לזיהוי הדיבור של הטלפון. לחץ שוב על המיקרופון ודבר.`, 'warn', { sticky: true });
+    return;
+  }
   const msg = (failed.error && failed.error.message) || 'התמלול נכשל. ההקלטה שמורה, אפשר לנסות שוב.';
   showBanner(msg, 'error', { action: { label: 'נסה שוב', fn: async () => {
     showBanner('שולח שוב את ההקלטה...', 'info', { sticky: true });
@@ -1371,6 +1412,7 @@ function clearStaleResults() {
   }
 }
 function onLanguagesChanged() {
+  if (state.micSession) stopRecognition(); // זיהוי הטלפון מאזין בשפה הקודמת
   cancelRequest('A');
   cancelRequest('B');
   clearStaleResults();
@@ -1921,7 +1963,7 @@ async function transcribeLast(session) {
   lEl.status.textContent = `שולח לתמלול (${(lm.lastBlob.size / 1048576).toFixed(1)} MB)...`;
   keepScreenOn();
   try {
-    const r = await transcribe(lm.lastBlob, { langKey: lm.lastLang, filename: `recording.${extFor(lm.lastBlob.type)}` });
+    const r = await transcribe(lm.lastBlob, { langKey: lm.lastLang, filename: `recording.${extFor(lm.lastBlob.type)}`, filterDubious: true });
     if (session !== lm.session) return;
     const groups = groupSegments(r.segments);
     if (!groups.length) { lEl.status.textContent = 'לא זוהה דיבור בהקלטה.'; return; }
@@ -3172,8 +3214,14 @@ function offlineBannerText() {
   const n = preparedCount(phraseSourceLang(a), b, translateOpts('A').gender);
   return `אין חיבור לאינטרנט. ל${LANGUAGES[b].nameHe} אין שיחון מובנה: ${n ? `${n} משפטים שהוכנו מראש,` : 'רק'} המועדפים ותרגומים ששמורים בזיכרון עובדים.`;
 }
-window.addEventListener('offline', () => showBanner(offlineBannerText(), 'warn', { sticky: true }));
-window.addEventListener('online', () => hideBanner());
+window.addEventListener('offline', () => {
+  if (bannerTag === 'numbers' && !el.statusBanner.classList.contains('hidden')) return; // לא מחליפים אזהרת מספרים
+  showBanner(offlineBannerText(), 'warn', { sticky: true, tag: 'offline' });
+});
+window.addEventListener('online', () => {
+  resetNetFallback(); // הרשת חזרה: מנסים שוב את זיהוי הדיבור של הטלפון
+  if (bannerTag === 'offline') hideBanner(); // רק הודעת "אין חיבור", לא אזהרת מספרים או הודעה אחרת
+});
 
 /* ---------- אתחול ---------- */
 let lastActivity = 0;

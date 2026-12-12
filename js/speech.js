@@ -153,7 +153,7 @@ const FATAL_STT = new Set(['not-allowed', 'service-not-allowed', 'language-not-s
  * callbacks: onFinal(text), onInterim(text), onError(code, fatal), onState('listening' | 'stopped')
  */
 export function listenLoop(langKey, { onFinal, onInterim, onError, onState }) {
-  let running = true, handle = null, active = false, timer = null, failures = 0, startFailures = 0, stoppedSent = false;
+  let running = true, handle = null, active = false, timer = null, failures = 0, startFailures = 0, stoppedSent = false, captureFails = 0;
   const stopped = () => { if (stoppedSent) return; stoppedSent = true; if (onState) onState('stopped'); };
   const next = () => {
     if (!running) { stopped(); return; }
@@ -164,15 +164,17 @@ export function listenLoop(langKey, { onFinal, onInterim, onError, onState }) {
       onInterim: t => { if (onInterim) onInterim(t); },
       onError: code => {
         if (code === 'no-speech' || code === 'aborted' || code === 'start-failed') return;
-        const fatal = FATAL_STT.has(code);
+        // מיקרופון תפוס (שיחה, אפליקציה אחרת): ממתינים יותר בין ניסיונות, ואחרי 6 כישלונות רצופים עוצרים
+        if (code === 'audio-capture') captureFails++; else captureFails = 0;
+        const fatal = FATAL_STT.has(code) || captureFails >= 6;
         if (fatal) running = false;
-        if (code === 'network') failures++;
+        if (code === 'network' || code === 'audio-capture') failures++;
         if (onError) onError(code, fatal);
       },
       onEnd: text => {
         active = false;
         if (onInterim) onInterim('');
-        if (text) { failures = 0; if (onFinal) onFinal(text); }
+        if (text) { failures = 0; captureFails = 0; if (onFinal) onFinal(text); }
         if (!running) { stopped(); return; }
         timer = setTimeout(next, Math.min(200 * 2 ** failures, 4000));
       }
