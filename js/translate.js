@@ -348,11 +348,13 @@ function loadPrepared() {
 }
 // זכר/נקבה משנים את התרגום (ספרדית, צרפתית, עברית...), ולכן הם חלק מהמפתח
 const genderTag = g => ((g && (g.speaker || g.listener)) ? `|g:${g.speaker || '-'}>${g.listener || '-'}` : '');
-// המשפטים הוכנו עם הגדרת מין אחת, ואחר כך לחצו על 👨/👩: בלי אינטרנט עדיף תרגום שהוכן עם הגדרה אחרת מאשר כלום.
+// המשפטים הוכנו עם הגדרת מין אחת, ואחר כך לחצו על 👨/👩: בלי אינטרנט (בלבד) עדיף תרגום שהוכן עם הגדרה אחרת מאשר כלום.
 // סדר: אותה הגדרה בדיוק, אותו מין דובר בלי השומע, בלי מין בכלל, ואז כל הכנה אחרת לאותו זוג שפות.
 function preparedSets(from, to, gender) {
   const all = loadPrepared(), base = `${from}|${to}`;
   const keys = [`${base}${genderTag(gender)}`];
+  // עם אינטרנט רק ההכנה של ההגדרה הנוכחית (אחרת "הכן מחדש" היה מעתיק נוסח במין הלא נכון)
+  if (typeof navigator === 'undefined' || navigator.onLine !== false) return keys.map(k => all[k]).filter(d => d && typeof d === 'object');
   if (gender && gender.speaker) keys.push(`${base}${genderTag({ speaker: gender.speaker })}`);
   keys.push(base);
   for (const k of Object.keys(all)) if (k === base || k.startsWith(`${base}|g:`)) keys.push(k);

@@ -690,7 +690,8 @@ with sync_playwright() as p:
     page7.click('#autoTalkBtn'); page7.wait_for_timeout(400)
     ok('auto speaker without a Groq key: explains what to do, records nothing', 'מפתח Groq' in page7.inner_text('#autoTalkStatus') and len(wq['calls']) == n and 'דברו' in page7.inner_text('#autoTalkLabel'))
     tap7('#micBtnA'); page7.wait_for_timeout(400)
-    ok('whisper mic without a key: hint, no recording', 'mic-listening' not in page7.get_attribute('#micBtnA', 'class') and len(wq['calls']) == n)
+    # מ-12.12.2026: Whisper נבחר ואין מפתח, אבל לטלפון יש זיהוי דיבור: המיקרופון עובר אליו (ולא נתקע), עם הודעה, ובלי שליחה ל-Whisper
+    ok('whisper mic without a key: falls back to the phone recognizer with a hint, nothing sent to Whisper', 'זיהוי הדיבור של הטלפון' in page7.inner_text('#statusBannerText') and len(wq['calls']) == n)
     ok('no JS errors (whisper conversation)', not errs7, str(errs7))
     ctx7.close()
 

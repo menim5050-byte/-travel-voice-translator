@@ -701,7 +701,7 @@ function toggleMic(speaker) {
   const micBtn = isA ? el.micBtnA : el.micBtnB;
   const micLabel = isA ? el.micLabelA : el.micLabelB;
 
-  const session = { handle: null };
+  const session = { handle: null, langKey };
   state.micSession = session;
   state.activeMic = speaker;
   const current = () => state.micSession === session;
@@ -955,7 +955,7 @@ async function transcribeTake(take) {
 function offerRetry(failed, onText) {
   const code = failed.error && failed.error.code;
   // "נסה שוב" לא יעזור כשהמפתח נדחה או שהמכסה נגמרה: עוברים לזיהוי של הטלפון (אם יש)
-  if ((code === 'auth' || code === 'limit') && speechSupport.stt) {
+  if ((code === 'auth' || code === 'limit') && speechSupport.stt && wState.engine === 'whisper') {
     whisperDown.key = getGroqKey();
     whisperDown.until = code === 'limit' ? Date.now() + 30 * 60000 : Infinity;
     showBanner(`${failed.error.message} עד אז כפתורי המיקרופון עוברים לזיהוי הדיבור של הטלפון. לחץ שוב על המיקרופון ודבר.`, 'warn', { sticky: true });
@@ -1412,7 +1412,7 @@ function clearStaleResults() {
   }
 }
 function onLanguagesChanged() {
-  if (state.micSession) stopRecognition(); // זיהוי הטלפון מאזין בשפה הקודמת
+  if (state.micSession && (!state.activeMic || state.micSession.langKey !== langOf(state.activeMic))) stopRecognition(); // זיהוי הטלפון מאזין בשפה הקודמת
   cancelRequest('A');
   cancelRequest('B');
   clearStaleResults();
@@ -3245,7 +3245,8 @@ window.addEventListener('offline', () => {
 });
 window.addEventListener('online', () => {
   resetNetFallback(); // הרשת חזרה: מנסים שוב את זיהוי הדיבור של הטלפון
-  if (bannerTag === 'offline') hideBanner(); // רק הודעת "אין חיבור", לא אזהרת מספרים או הודעה אחרת
+  // רק הודעת "אין חיבור" או כישלון תרגום (שנבע מהניתוק), לא אזהרת מספרים או הודעה אחרת
+  if (bannerTag === 'offline' || bannerTag === 'translate-error') hideBanner();
 });
 
 /* ---------- אתחול ---------- */
