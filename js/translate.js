@@ -348,12 +348,25 @@ function loadPrepared() {
 }
 // זכר/נקבה משנים את התרגום (ספרדית, צרפתית, עברית...), ולכן הם חלק מהמפתח
 const genderTag = g => ((g && (g.speaker || g.listener)) ? `|g:${g.speaker || '-'}>${g.listener || '-'}` : '');
-export function preparedLookup(text, from, to, gender) {
-  const d = loadPrepared()[`${from}|${to}${genderTag(gender)}`];
-  const v = d && own(d, norm(text)) ? d[norm(text)] : null;
-  return typeof v === 'string' && v ? v : null;
+// המשפטים הוכנו עם הגדרת מין אחת, ואחר כך לחצו על 👨/👩: בלי אינטרנט עדיף תרגום שהוכן עם הגדרה אחרת מאשר כלום.
+// סדר: אותה הגדרה בדיוק, אותו מין דובר בלי השומע, בלי מין בכלל, ואז כל הכנה אחרת לאותו זוג שפות.
+function preparedSets(from, to, gender) {
+  const all = loadPrepared(), base = `${from}|${to}`;
+  const keys = [`${base}${genderTag(gender)}`];
+  if (gender && gender.speaker) keys.push(`${base}${genderTag({ speaker: gender.speaker })}`);
+  keys.push(base);
+  for (const k of Object.keys(all)) if (k === base || k.startsWith(`${base}|g:`)) keys.push(k);
+  return [...new Set(keys)].map(k => all[k]).filter(d => d && typeof d === 'object');
 }
-export function preparedCount(from, to, gender) { const d = loadPrepared()[`${from}|${to}${genderTag(gender)}`]; return d ? Object.keys(d).length : 0; }
+export function preparedLookup(text, from, to, gender) {
+  const n = norm(text);
+  for (const d of preparedSets(from, to, gender)) {
+    const v = own(d, n) ? d[n] : null;
+    if (typeof v === 'string' && v) return v;
+  }
+  return null;
+}
+export function preparedCount(from, to, gender) { return Math.max(0, ...preparedSets(from, to, gender).map(d => Object.keys(d).length)); }
 export function hasPhrasebook(from, to) { return PHRASES.some(p => p[from] && p[to]); }
 
 /**
@@ -680,7 +693,15 @@ export async function translate(text, from, to, options = {}) {
   const cached = cacheGet(key);
   if (cached && !bad(cached.text)) return { text: cached.text, source: 'cache', origin: cached.source };
 
-  if (typeof navigator !== 'undefined' && navigator.onLine === false) throw new Error(offlineMessage(from, to));
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    // בלי רשת: תרגום ששמור בזיכרון עם הגדרת מין אחרת (לפני לחיצה על 👨/👩) עדיף על כלום
+    if (gTag) {
+      const alt = [options.gender && options.gender.speaker ? `${from}|${to}${genderTag({ speaker: options.gender.speaker })}|${clean}` : null, `${from}|${to}|${clean}`]
+        .filter(k => k && k !== key).map(cacheGet).find(c => c && !bad(c.text));
+      if (alt) return { text: alt.text, source: 'cache', origin: alt.source };
+    }
+    throw new Error(offlineMessage(from, to));
+  }
 
   const gen = cacheGen;
   const ctrl = new AbortController();

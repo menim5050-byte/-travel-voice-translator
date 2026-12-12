@@ -107,6 +107,14 @@ export function inTargetScript(text, to) {
  * true כשהתרגום כנראה לא בשפת היעד: הטקסט חזר כמו שהוא, או שהוא בכתב של שפה אחרת.
  * from יכול להיות 'auto'. שמות ומותגים בכתב לטיני (Hilton, Wi-Fi) לא נחשבים שגיאה.
  */
+const EN_ONLY = new Set(['the', 'are', 'how', 'much', 'what', 'where', 'please', 'you', 'your', 'this', 'with', 'and', 'would', 'could', 'need', 'want', 'have', 'there', 'which', 'when', 'thank', 'thanks']);
+function englishLike(out, src) {
+  const words = String(out || '').toLowerCase().match(/\p{L}+/gu) || [];
+  if (words.length < 4) return false;
+  const inSrc = new Set(String(src || '').toLowerCase().match(/\p{L}+/gu) || []);
+  const hits = words.filter(w => EN_ONLY.has(w) && !inSrc.has(w));
+  return new Set(hits).size >= 2 && hits.length / words.length >= 0.3;
+}
 export function looksUntranslated(src, out, from, to) {
   // הבדיקות האוטומטיות מחזירות תרגום מדומה "MM:<המקור>", ולכן מכבות את הבדיקה הזו (חוץ מהבדיקות שלה עצמה)
   if (globalThis.__tvtSkipScriptCheck === true) return false;
@@ -119,6 +127,9 @@ export function looksUntranslated(src, out, from, to) {
   // אותו כתב (למשל אנגלית ורומנית): טקסט שחזר כמו שהוא מזוהה רק כשזה משפט שלם, כי שם של מילה או שתיים חוזר בצדק.
   // תרגום שאינו חוזר נבדק בהמשך לפי הכתב, כדי לתפוס שפה אחרת לגמרי (רוסית במקום רומנית).
   if (fScript === tScript && echo) return wordCount(src) >= 3 && !nameLike(src);
+  // תשובה באנגלית כששפת היעד לטינית אחרת (רומנית, ספרדית...): הכתב זהה, ולכן בודקים מילים שקיימות רק באנגלית.
+  // מילים שהופיעו גם במקור (שם מלון באנגלית) לא נספרות.
+  if (tScript === 'latin' && to !== 'en' && englishLike(out, src)) return true;
   // טקסט לטיני שחזר כמו שהוא לשפה בכתב אחר (אנגלית ← גאורגית): שם, מותג, כתובת ומספר חוזרים בצדק,
   // אבל מילים רגילות ("Thank you") לא, גם כשהן רק שתיים. (מקור לא ידוע שרובו לטיני נבדק באותו אופן.)
   const latinSrc = fScript === 'latin' || (fScript === null && (latinShare(src) || 0) >= 0.7);

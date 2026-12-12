@@ -58,4 +58,9 @@ const cases = [
   ['Thank you very much for everything', 'Thank you very much for everything', 'en', 'ro', true, 'English sentence unchanged for Romanian'],
 ];
 for (const [s, o, f, t, want, name] of cases) ok(name, u(s, o, f, t) === want);
+// סבב 12.12.2026: תשובה באנגלית במקום שפת יעד לטינית אחרת
+ok('English reply instead of Romanian is caught', u('כמה עולה הנסיעה?', 'How much is the ride?', 'he', 'ro') === true);
+ok('real Romanian passes', u('כמה עולה הנסיעה?', 'Cât costă cursa?', 'he', 'ro') === false);
+ok('English hotel name copied from the source does not alarm', u('I want to go to The Grand Hotel', 'Vreau să merg la The Grand Hotel', 'en', 'ro') === false);
+ok('Dutch with "is" and "en" does not alarm', u('Where is the station and how much is the ticket?', 'Waar is het station en hoeveel kost het kaartje?', 'en', 'nl') === false);
 console.log(`${pass}/${pass + fail} passed. FAILED: ${fail ? '[' + fail + ']' : '[]'}`); process.exit(fail ? 1 : 0);

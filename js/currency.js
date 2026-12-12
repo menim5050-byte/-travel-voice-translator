@@ -46,7 +46,9 @@ export async function getRates() {
   } catch { /* גיבוי */ }
   try {
     const d = await fetchJson('https://api.frankfurter.app/latest?from=ILS');
-    if (d && d.rates) { const out = { rates: { ...d.rates, ILS: 1 }, ts: Date.now(), updated: d.date || '', source: 'ecb' }; save(out); return out; }
+    // הגיבוי (שערי הבנק האירופי) לא כולל כמה מטבעות, למשל לארי גאורגי: משאירים אותם מהשערים הקודמים.
+    // ts מוקדם יותר: את המקור הראשי מנסים שוב בעוד שעה, ולא בעוד 12 שעות.
+    if (d && d.rates) { const out = { rates: { ...(cached ? cached.rates : {}), ...d.rates, ILS: 1 }, ts: Date.now() - MAX_AGE_MS + 60 * 60 * 1000, updated: d.date || '', source: 'ecb' }; save(out); return out; }
   } catch { /* בלי רשת */ }
   return cached; // שערים ישנים עדיפים על כלום
 }
@@ -61,7 +63,7 @@ const SYMBOLS = {
   'aed': 'AED', 'د.إ': 'AED', 'dh': 'AED', 'dhs': 'AED', '₺': 'TRY', 'tl': 'TRY', 'try': 'TRY',
   '₽': 'RUB', 'руб': 'RUB', 'р': 'RUB', 'rub': 'RUB', '₩': 'KRW', 'krw': 'KRW', '₫': 'VND', 'vnd': 'VND', 'đ': 'VND',
   '₹': 'INR', 'rs': 'INR', 'inr': 'INR', 'kč': 'CZK', 'czk': 'CZK', 'zł': 'PLN', 'pln': 'PLN', 'ft': 'HUF', 'huf': 'HUF',
-  '₾': 'GEL', 'gel': 'GEL', 'lari': 'GEL', 'ლარი': 'GEL',
+  '₾': 'GEL', 'gel': 'GEL', 'lari': 'GEL', 'ლარი': 'GEL', 'ლ': 'GEL', 'лари': 'GEL',
   'jd': 'JOD', 'jod': 'JOD', 'egp': 'EGP', 'e£': 'EGP', 'ج.م': 'EGP', '£e': 'EGP'
 };
 

@@ -60,6 +60,8 @@ export function extractTokens(text) {
     const f = m[2];
     // רווח שאחריו לא שלוש ספרות הוא רווח רגיל בין שני מספרים ("חדר 12 3 לילות")
     if (GROUP_SPACE.test(f) && !/^\d{1,3}(?:[    ]\d{3})+$/.test(f)) f.split(/[    ]/).forEach((x, i) => toks.push((i ? '' : sign) + x));
+    // תאריך עם נקודות (12.12.2026, הכתיב הרגיל בגאורגיה, רוסיה ורומניה) = שלושה מספרים, כמו 12/12/2026 בתרגום
+    else if (!sign && /^\d{1,2}\.\d{1,2}\.(?:\d{2}|\d{4})$/.test(f)) f.split('.').forEach(x => toks.push(x));
     else toks.push(sign + f);
   }
   return toks.filter(x => x && x !== '-').map(raw => {

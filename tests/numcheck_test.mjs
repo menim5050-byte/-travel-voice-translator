@@ -40,4 +40,8 @@ ok('1,500 -> 15,00 is flagged', !!numberMismatch('1,500 לארי', '15,00 ლა
 // ושינוי סדר לגיטימי בתרגום לא מתריע.
 ok('known limit: room 12 / floor 3 swapped is NOT detected (values compared, not roles)', numberMismatch('חדר 12 קומה 3', 'ოთახი 3, სართული 12') === null);
 ok('legit reordering (date order in another language) does not alarm', numberMismatch('ב-3 בדצמבר בשעה 14:30', 'December 3 at 14:30') === null);
+// סבב 12.12.2026: תאריך עם נקודות מול תאריך עם לוכסנים
+ok('dotted date equals slashed date', numberMismatch('הטיסה ב-12.12.2026', 'Flight on 12/12/2026') === null);
+ok('dotted date with a changed day still alarms', numberMismatch('ב-12.12.2026', 'on 13/12/2026') !== null);
+ok('thousands with dots still one number', numberMismatch('מחיר 1.234.567', 'price 1,234,567') === null);
 console.log(`${pass}/${pass + fail} passed. FAILED: ${fail ? '[' + fail + ']' : '[]'}`); process.exit(fail ? 1 : 0);
