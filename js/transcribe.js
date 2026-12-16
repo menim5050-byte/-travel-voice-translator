@@ -34,8 +34,18 @@ export async function fetchWithTimeout(url, init = {}, ms = 20000, outer) {
   }
 }
 
-export function getGroqKey() { try { return localStorage.getItem(KEY) || ''; } catch { return ''; } }
-export function setGroqKey(v) { try { v ? localStorage.setItem(KEY, v) : localStorage.removeItem(KEY); } catch { /* ignore */ } }
+// Optional in-memory override. A pre-existing saved key is never overwritten in temporary mode.
+let temporaryKey = '';
+export const isGroqKeyTemporary = () => !!temporaryKey;
+export function getGroqKey() {
+  if (temporaryKey) return temporaryKey;
+  try { return localStorage.getItem(KEY) || ''; } catch { return ''; }
+}
+export function setGroqKey(v, temporary = false) {
+  temporaryKey = temporary ? v : '';
+  if (temporary) return;
+  try { v ? localStorage.setItem(KEY, v) : localStorage.removeItem(KEY); } catch { /* ignore */ }
+}
 export const looksLikeGroqKey = v => /^gsk_[A-Za-z0-9]{20,}$/.test(String(v || '').trim());
 
 // Whisper מחזיר את שם השפה באנגלית ("romanian"). ממפים לקודים של האפליקציה.

@@ -16,14 +16,48 @@ const DAY = 24 * 60 * 60 * 1000;
  * asOf = התאריך שהספק מסר (ולא שעת ההורדה). stale = השער מלפני יותר מ-4 ימים לפי הספק,
  * או שלא הצלחנו לרענן אותו יותר מיממה (בלי חיבור). 4 ימים: שערי ה-ECB לא מתעדכנים בסופי שבוע ובחגים.
  */
-export function rateInfo(rates, now = Date.now()) {
-  if (!rates) return null;
-  const provider = RATE_PROVIDERS[rates.source] || null;
-  let asOf = null;
-  if (rates.updated) { const d = new Date(/^\d{4}-\d{2}-\d{2}$/.test(rates.updated) ? rates.updated + 'T12:00:00Z' : rates.updated); if (!isNaN(d)) asOf = d; }
-  const oldProvider = asOf ? now - asOf.getTime() > 4 * DAY : false;
-  const notRefreshed = now - rates.ts > DAY;
-  return { provider, asOf, stale: oldProvider || notRefreshed, reason: notRefreshed ? 'offline' : oldProvider ? 'old' : '' };
+// מטמון ישן מהגיבוי עלול לכלול מטבעות מספקים שונים ללא שיוך. אין להסיק מהם מקור או תאריך.
+function quoteMeta(table, currency) {
+  if (!currency) return table;
+  if (table.byCurrency) return table.byCurrency[currency] || {};
+  return table.source === 'er' ? table : {};
+}
+
+export function rateInfo(table, now = Date.now(), currency) {
+  if (!table || (currency && !validRate(table.rates?.[currency]))) return null;
+  const meta = quoteMeta(table, currency);
+  const provider = Object.hasOwn(RATE_PROVIDERS, meta.source) ? RATE_PROVIDERS[meta.source] : null;
+  const date = meta.updated && new Date(/^\d{4}-\d{2}-\d{2}$/.test(meta.updated) ? meta.updated + 'T12:00:00Z' : meta.updated);
+  const asOf = date && !isNaN(date) ? date : null;
+  const oldProvider = asOf && now - asOf.getTime() > 4 * DAY;
+  const notRefreshed = now - meta.ts > DAY;
+  const reason = !asOf || !provider || !Number.isFinite(meta.ts) ? 'unknown' :
+    notRefreshed ? 'offline' : oldProvider ? 'old' : '';
+  return { provider, asOf, stale: !!reason, reason };
+}
+
+const validRate = n => Number.isFinite(n) && n > 0;
+function snapshot(cached, incoming, updated, source) {
+  const ts = Date.now();
+  const rates = {}, byCurrency = {};
+  for (const [code, value] of Object.entries(cached?.rates || {})) {
+    if (!/^[A-Z]{3}$/.test(code) || !validRate(value)) continue;
+    rates[code] = value;
+    const prev = quoteMeta(cached, code);
+    byCurrency[code] = { ts: prev.ts, updated: prev.updated, source: prev.source };
+  }
+  const entries = Object.entries(incoming).filter(([code, n]) => /^[A-Z]{3}$/.test(code) && validRate(n));
+  if (!entries.some(([code]) => code !== 'ILS')) return null;
+  for (const [code, value] of entries) {
+    rates[code] = value;
+    byCurrency[code] = { ts, updated, source };
+  }
+  rates.ILS = 1;
+  // מועד הניסיון הבא נפרד מזמן ההורדה האמיתי של כל שער.
+  const retryAt = ts + (source === 'ecb' ? 60 * 60 * 1000 : MAX_AGE_MS);
+  const out = { rates, byCurrency, ts, retryAt, updated, source };
+  save(out);
+  return out;
 }
 
 function load() { try { const d = JSON.parse(localStorage.getItem(KEY) || 'null'); return d && d.rates && d.ts ? d : null; } catch { return null; } }
@@ -39,16 +73,22 @@ async function fetchJson(url, ms = 6000) {
 /** מחזיר { rates (כמה יחידות מכל מטבע שווה שקל אחד), ts, source } או null. */
 export async function getRates() {
   const cached = load();
-  if (cached && Date.now() - cached.ts < MAX_AGE_MS) return cached;
+  if (cached && Date.now() < (cached.retryAt ?? cached.ts + MAX_AGE_MS) &&
+      (cached.byCurrency || cached.source === 'er')) return cached;
   try {
     const d = await fetchJson('https://open.er-api.com/v6/latest/ILS');
-    if (d && d.result === 'success' && d.rates) { const out = { rates: d.rates, ts: Date.now(), updated: d.time_last_update_utc || '', source: 'er' }; save(out); return out; }
+    if (d?.result === 'success' && d.rates) {
+      const table = snapshot(cached, d.rates, d.time_last_update_utc || '', 'er');
+      if (table) return table;
+    }
   } catch { /* גיבוי */ }
   try {
     const d = await fetchJson('https://api.frankfurter.app/latest?from=ILS');
     // הגיבוי (שערי הבנק האירופי) לא כולל כמה מטבעות, למשל לארי גאורגי: משאירים אותם מהשערים הקודמים.
-    // ts מוקדם יותר: את המקור הראשי מנסים שוב בעוד שעה, ולא בעוד 12 שעות.
-    if (d && d.rates) { const out = { rates: { ...(cached ? cached.rates : {}), ...d.rates, ILS: 1 }, ts: Date.now() - MAX_AGE_MS + 60 * 60 * 1000, updated: d.date || '', source: 'ecb' }; save(out); return out; }
+    if (d?.rates) {
+      const table = snapshot(cached, d.rates, d.date || '', 'ecb');
+      if (table) return table;
+    }
   } catch { /* בלי רשת */ }
   return cached; // שערים ישנים עדיפים על כלום
 }
@@ -80,7 +120,7 @@ export function toILS(amount, currency, rates) {
   if (!rates || !currency || !Number.isFinite(amount)) return null;
   if (currency === 'ILS') return amount;
   const r = rates[currency];
-  return r ? amount / r : null;
+  return validRate(r) ? amount / r : null;
 }
 
 export const formatILS = n => (n >= 100 ? Math.round(n).toLocaleString('he-IL') : n.toLocaleString('he-IL', { maximumFractionDigits: n < 10 ? 2 : 1 }));

@@ -57,6 +57,13 @@ const cases = [
   ['הזמנתי Bolt', 'I ordered Bolt', 'he', 'ka', true, 'English sentence instead of Georgian'],
   ['Thank you very much for everything', 'Thank you very much for everything', 'en', 'ro', true, 'English sentence unchanged for Romanian'],
 ];
+cases.push(
+  ['תודה רבה', 'Thanks', 'he', 'ka', true, 'one English word is not Georgian'],
+  ['שלום', 'Hello!', 'he', 'ka', true, 'greeting is not a brand'],
+  ['המחיר כאן', 'It costs 75 GEL', 'he', 'ka', true, 'price cannot disguise an English reply'],
+  ['היכן התחנה', 'გთხოვთ Where is the train station?', 'he', 'ka', true, 'a Georgian prefix cannot disguise an English sentence'],
+  ['עובד עם Bolt', 'მუშაობს Bolt', 'he', 'ka', false, 'copied brand in a Georgian response'],
+);
 for (const [s, o, f, t, want, name] of cases) ok(name, u(s, o, f, t) === want);
 // סבב 12.12.2026: תשובה באנגלית במקום שפת יעד לטינית אחרת
 ok('English reply instead of Romanian is caught', u('כמה עולה הנסיעה?', 'How much is the ride?', 'he', 'ro') === true);

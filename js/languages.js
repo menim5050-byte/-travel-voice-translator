@@ -140,6 +140,8 @@ export function looksUntranslated(src, out, from, to) {
   const latinNeutral = tScript !== 'latin' && fScript !== 'latin';
   const copied = new Set((String(src || '').match(/\p{Script=Latin}+/gu) || []).map(w => w.toLowerCase()));
   const outRest = String(out || '').replace(/\p{Script=Latin}+/gu, w => (copied.has(w.toLowerCase()) ? ' ' : w));
+  // שם לטיני שהועתק מהמקור אינו חשוד. מילה נפוצה, משפט באנגלית או מחיר שלא תורגם כן.
+  if (latinNeutral && englishLike(outRest, src)) return true;
   const pool = latinNeutral ? outL.filter(c => !SCRIPT_RE.latin.test(c)) : lettersOf(outRest);
   if (pool.length >= 2) return shareIn(pool, tScript) < 0.5;
   if (!latinNeutral) return false;
@@ -149,6 +151,12 @@ export function looksUntranslated(src, out, from, to) {
   const outLatin = new Set((String(out || '').match(/\p{Script=Latin}+/gu) || []).map(w => w.toLowerCase()));
   const srcRest = String(src || '').replace(/\p{Script=Latin}+/gu, w => (outLatin.has(w.toLowerCase()) ? ' ' : w));
   const srcLatin = shareIn(lettersOf(srcRest), 'latin');
-  if (srcLatin !== null && srcLatin < 0.3) return wordCount(outRest) >= 2 && !nameLike(outRest);
+  if (srcLatin !== null && srcLatin < 0.3) {
+    const latin = outRest.match(/\p{Script=Latin}+/gu) || [];
+    if (!latin.length) return false;
+    if (latin.some(w => COMMON_WORDS.has(w.toLowerCase()))) return true;
+    if (/\b(?:costs?|price|pay|paid|free|total)\b/i.test(outRest)) return true;
+    return !nameLike(outRest);
+  }
   return fScript === null && echo && wordCount(src) >= 3 && !nameLike(src); // טקסט ששותף וחזר כמו שהוא
 }

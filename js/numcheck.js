@@ -74,14 +74,17 @@ export function extractTokens(text) {
 /** לתאימות: רשימה ממוינת של הקריאה הראשונה של כל מספר. */
 export function extractNumbers(text) { return extractTokens(text).map(t => [...t.values][0]).sort(); }
 
+// גם אם אין ספרות במקור, תוספת של סכום כספי טעונה בדיקה. מספר במילים יכול להיות תקין.
+const MONEY = /\p{Sc}|(?<!\p{L})(?:gel|ils|nis|usd|eur|gbp|thb|aed|try|jpy|rub|ron|lari|ლარ(?:ი|ს|ის)?|лари|לארי|שקל(?:ים)?|ש["״]?ח|דולר(?:ים)?|אירו|יורו|euro[s]?|dollar[s]?|baht|บาท)(?!\p{L})/iu;
+
 /**
- * משווה מספרים במקור ובתרגום. מחזירה null אם הכול תקין או שאין מה לבדוק (אין ספרות במקור),
+ * משווה מספרים במקור ובתרגום. מחזירה null אם אין פער או שאין מה לבדוק,
  * ואחרת { source, translated, missing, extra } – כל אחד רשימה של המספרים כפי שנכתבו, בסדר המקורי.
  * מספר שנכתב במילים בתרגום ייחשב חסר, ולכן זו אזהרה ולא קביעה.
  */
 export function numberMismatch(source, translated) {
   const a = extractTokens(source);
-  if (!a.length) return null;
+  if (!a.length && !MONEY.test(translated)) return null;
   const b = extractTokens(translated);
   const used = new Array(b.length).fill(false);
   const missing = [];

@@ -46,5 +46,31 @@ const NOW = Date.parse('2026-12-02T10:00:00Z');
   ok('Friday ECB rate on Sunday is not stale', C.rateInfo(fri, Date.parse('2026-12-06T10:00:00Z')).stale === false);
   ok('week-old provider date is stale', C.rateInfo({ ...fri, ts: Date.parse('2026-12-11T09:00:00Z') }, Date.parse('2026-12-11T10:00:00Z')).stale === true);
 }
+// A partial refresh must not re-date a retained quote, even after a reload or another fallback.
+{
+  const realClock = Date.now;
+  let now = NOW;
+  Date.now = () => now;
+  try {
+    F.er = 'fail'; F.ecb = 'ok';
+    const original = { rates: { ILS: 1, GEL: 0.74, EUR: 0.28 }, ts: now - 9 * 86400e3, updated: '2026-11-23', source: 'er' };
+    localStorage.setItem('tvt_fx', JSON.stringify(original));
+    const rates = await C.getRates();
+    const gel = C.rateInfo(rates, now, 'GEL'), eur = C.rateInfo(rates, now, 'EUR');
+    ok('GEL retains original source, date and warning', gel.provider?.label === 'ExchangeRate-API' && gel.asOf?.toISOString().startsWith('2026-11-23') && gel.stale);
+    ok('EUR has its own fresh backup quote', rates.rates.EUR === 0.25 && eur.provider?.label.includes('Frankfurter') && !eur.stale);
+    const calls = F.calls.length;
+    const reload = await C.getRates();
+    ok('reloading does not change source or trigger another call', C.rateInfo(reload, now, 'GEL').provider?.label === 'ExchangeRate-API' && F.calls.length === calls);
+    now += 61 * 60 * 1000;
+    const second = await C.getRates();
+    ok('another fallback still retains the original date', C.rateInfo(second, now, 'GEL').asOf?.toISOString().startsWith('2026-11-23') && F.calls.length === calls + 2);
+    ok('quote that is absent has no metadata', C.rateInfo(second, now, 'BGN') === null);
+    const unknown = C.rateInfo({ ...original, ts: now, source: 'ecb' }, now, 'GEL');
+    ok('old mixed cache is unverified', unknown.stale && !unknown.provider && !unknown.asOf);
+    ok('undated quote is unverified', C.rateInfo({ ...original, ts: now, updated: '' }, now, 'GEL').stale);
+    ok('invalid rate ignored', C.toILS(15, 'GEL', {GEL: -1}) === null);
+  } finally { Date.now = realClock; }
+}
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

@@ -4,10 +4,10 @@ import { translate, getEmail, setEmail, clearCache, cacheSize, isLang, getServer
 import { speak, stopSpeaking, listen, listenLoop, unlockAudio, hasVoice, voicesLoaded, speechSupport, isSpeaking } from './speech.js';
 import { panelBStrings, PANEL_B_UI } from './ui-strings.js';
 import { startRecording, recordUtterance, recorderSupported, extFor } from './recorder.js';
-import { transcribe, getGroqKey, setGroqKey, looksLikeGroqKey, testGroqKey, groupSegments, CONVERSATION_MODELS } from './transcribe.js';
+import { transcribe, getGroqKey, setGroqKey, isGroqKeyTemporary, looksLikeGroqKey, testGroqKey, groupSegments, CONVERSATION_MODELS } from './transcribe.js';
 import { prepareImage, readAndTranslate, availableModels, VISION_CANDIDATES } from './vision.js';
 import { numberMismatch } from './numcheck.js';
-import { getGeminiKey, setGeminiKey, looksLikeGeminiKey, normalizeGeminiKey, geminiAssistOn, setGeminiAssist, geminiReady, geminiReview, testGeminiKey, PRON_LANGS } from './gemini.js';
+import { getGeminiKey, setGeminiKey, isGeminiKeyTemporary, looksLikeGeminiKey, normalizeGeminiKey, geminiAssistOn, setGeminiAssist, geminiReady, geminiReview, testGeminiKey, PRON_LANGS } from './gemini.js';
 import { getRates, normalizeCurrency, toILS, formatILS, rateInfo } from './currency.js';
 const panelBStringsAll = () => PANEL_B_UI;
 
@@ -208,6 +208,7 @@ function setOutputStatus(speaker, key) {
 }
 // suspect = הטקסט שחזר אינו בשפת היעד: מוצג כתקלה, בלי תווית השפה, כדי שלא ייראה כמו תרגום
 function showResult(speaker, text, langKey, { suspect = false } = {}) {
+  invalidateSpeech();
   const o = outputOf(speaker);
   state.outStatus[speaker] = null;
   state.resultFor[speaker] = langOf(other(speaker));
@@ -236,12 +237,17 @@ function reveal(speaker) {
 
 /* ---------- הקראה ---------- */
 const warnedVoice = new Set();
-// לפי רשימות מנועי ההקראה באנדרואיד, במנוע של Google אין קול גאורגי (יש ב-RHVoice וב-eSpeak).
-const NO_GOOGLE_VOICE = new Set(['ka']);
-const missingVoiceTip = k => (NO_GOOGLE_VOICE.has(k)
-  ? 'במנוע ההקראה של Google אין קול לשפה הזו. הראו את התרגום על המסך עם "הגדל".'
-  : 'אפשר להתקין קול (הסבר בהגדרות). בינתיים אפשר להשתמש ב"הגדל" ולהראות את הטקסט.');
-function speakText(text, langKey, { auto = false } = {}) {
+// רשימת הקולות עשויה להתעדכן באיחור. לא מקריאים תרגום שכבר הוחלף.
+let voiceTimer = null;
+function invalidateSpeech() {
+  clearTimeout(voiceTimer);
+  voiceTimer = null;
+  if (bannerTag === 'numbers') hideBanner();
+}
+const missingVoiceTip = 'בדוק את רשימת הקולות בהגדרות. אפשר לנסות את כפתור הרמקול או להציג את הטקסט עם ״הגדל״.';
+function speakText(text, langKey, { auto = false, retried = false } = {}) {
+  clearTimeout(voiceTimer);
+  voiceTimer = null;
   if (!text) return;
   if (!speechSupport.tts) {
     showBanner('הדפדפן אינו תומך בהקראה קולית. התרגום מוצג בטקסט.', 'warn');
@@ -252,12 +258,20 @@ function speakText(text, langKey, { auto = false } = {}) {
     stopRecognition();
     stopAutoTalk();     // לחיצה על 🔊 באמצע "דברו": עוצרים את ההאזנה, אחרת ההקראה תוקלט
   }
-  if (voicesLoaded() && !hasVoice(langKey) && !warnedVoice.has(langKey)) {
-    warnedVoice.add(langKey);
-    showBanner(`לא נמצא במכשיר קול ל${LANGUAGES[langKey].nameHe}. ${missingVoiceTip(langKey)}`, 'warn', { priority: 0, tag: 'voice' });
+  const available = hasVoice(langKey);
+  if (auto && langKey === 'ka' && !available && !retried) {
+    // ניסיון אחד בלבד. שינוי דובר, שפה, צילום, טקסט או פתיחת מיקרופון מבטלים אותו.
+    voiceTimer = setTimeout(() => {
+      if (el.autoSpeakToggle.checked && !document.hidden) speakText(text, langKey, { auto: true, retried: true });
+    }, 650);
+    return;
   }
-  // הקראה אוטומטית בשפה שאין לה קול (גאורגית) הייתה מקריאה בקול באנגלית או שותקת: מדלגים, והטקסט על המסך
-  if (auto && NO_GOOGLE_VOICE.has(langKey) && voicesLoaded() && !hasVoice(langKey)) return;
+  if (available && bannerTag === 'voice') hideBanner();
+  if (!available && (voicesLoaded() || langKey === 'ka') && !warnedVoice.has(langKey)) {
+    warnedVoice.add(langKey);
+    showBanner('ברשימת הקולות הנוכחית של הדפדפן אין קול לשפה הזו, ' + LANGUAGES[langKey].nameHe + '. ' + missingVoiceTip, 'warn', { priority: 0, tag: 'voice' });
+  }
+  if (auto && langKey === 'ka' && !available) return;
   speak(text, langKey, {
     onError: e => showBanner(`ההקראה הקולית נחסמה או שאין קול מותקן עבור ${LANGUAGES[langKey].nameHe} (${e}). בדוק שהצליל פועל.`, 'warn', { priority: 0, tag: 'voice' })
   });
@@ -432,6 +446,7 @@ function rememberResult(speaker, sourceText, sourceLang, translated, targetLang)
 // כל בקשה חדשה מבטלת את הקודמת של אותו דובר, ומנקה את התרגום הקודם
 // כדי ש"הגדל", "העתק" ו-🔊 לא יציגו משפט ישן.
 function beginRequest(speaker) {
+  invalidateSpeech();
   state.lastTranslated[speaker] = '';
   state.pending[speaker] = true;
   hideBack(speaker);
@@ -455,7 +470,7 @@ function finishResult(speaker, srcText, rememberLang, out, to, source, historyLa
   addHistoryEntry(speaker, historyLang, to, srcText, out, source);
   // המספרים נבדקים לפני ההקראה: מחיר, שעה או טלפון שהשתנו לא מוקראים לבד
   const wantSpeak = forceSpeak || el.autoSpeakToggle.checked;
-  const held = warnNumbers(srcText, out, to, wantSpeak);
+  const held = warnSpeakerNumbers(speaker, srcText, out, to, wantSpeak);
   if (wantSpeak && !held) speakText(out, to, { auto: !forceSpeak });
   runVerify(speaker, srcText, historyLang, out, to, extra.origin || source, state.reqId[speaker]);
 }
@@ -466,14 +481,28 @@ function finishResult(speaker, srcText, rememberLang, out, to, source, historyLa
  * מחזיר true כשנמצא פער. מגבלה: הבדיקה משווה אילו ערכים מופיעים ולא את התפקיד שלהם,
  * ולכן "חדר 12, קומה 3" שהתחלפו ל"חדר 3, קומה 12" לא יזוהו (וגם שינוי סדר תקין לא מתריע).
  */
-function warnNumbers(srcText, out, to, wantSpeak) {
+function warnSpeakerNumbers(speaker, srcText, out, to, wantSpeak) {
+  const id = state.reqId[speaker];
+  const input = speaker === 'A' ? el.inputA : el.inputB;
+  const original = input.value;
+  const turn = state.activeTurn;
+  return warnNumbers(srcText, out, to, wantSpeak, () =>
+    id === state.reqId[speaker] && turn === state.activeTurn && langOf(other(speaker)) === to &&
+    state.lastTranslated[speaker] === out && state.lastSourceText[speaker] === srcText && input.value === original);
+}
+
+function warnNumbers(srcText, out, to, wantSpeak, isCurrent = () => false) {
   const mm = numberMismatch(srcText, out);
   if (!mm) return false;
   const f = a => (a.length ? a.map(n => `\u2066${n}\u2069`).join(', ') : '—');
   const tail = wantSpeak ? ' התרגום לא הוקרא.' : '';
   showBanner(`⚠ בדוק מספרים. במקור: ${f(mm.source)} · בתרגום: ${f(mm.translated)}. אם מדובר במחיר, בשעה או בטלפון, אמת אותם.${tail}`, 'warn',
     // תווית: הודעת "אין חיבור" או חזרת הרשת לא מוחקות את האזהרה על מחיר או שעה
-    wantSpeak ? { tag: 'numbers', action: { label: '🔊 הקרא בכל זאת', fn: () => { unlockAudio(); speakText(out, to); } } } : { tag: 'numbers', ms: 15000 });
+    wantSpeak ? { tag: 'numbers', action: { label: '🔊 הקרא בכל זאת', fn: () => {
+      if (!isCurrent()) return;
+      unlockAudio();
+      speakText(out, to);
+    } } } : { tag: 'numbers', ms: 15000 });
   return true;
 }
 
@@ -604,7 +633,7 @@ async function handleTranslate(speaker, textOverride, forceSpeak) {
     showResult(speaker, state.lastTranslated[speaker], targetLang);
     const wantSpeak = forceSpeak || el.autoSpeakToggle.checked;
     // גם בהקראה חוזרת: פער במספרים עוצר את ההקראה האוטומטית
-    if (wantSpeak && !warnNumbers(text, state.lastTranslated[speaker], targetLang, true)) speakText(state.lastTranslated[speaker], targetLang, { auto: !forceSpeak });
+    if (wantSpeak && !warnSpeakerNumbers(speaker, text, state.lastTranslated[speaker], targetLang, true)) speakText(state.lastTranslated[speaker], targetLang, { auto: !forceSpeak });
     return;
   }
   await runTranslation(speaker, text, sourceLang, targetLang, { forceSpeak });
@@ -681,6 +710,7 @@ function stopRecognition() {
 }
 
 function toggleMic(speaker) {
+  invalidateSpeech();
   unlockAudio(); // חייב להיקרא מתוך לחיצה, אחרת נייד יחסום את ההקראה
   stopSpeaking();
   keepScreenOn();
@@ -1106,6 +1136,7 @@ async function waitSpeechToEnd(maxMs = 30000) {
   await new Promise(r => setTimeout(r, 350)); // שהרמקול ישתתק לגמרי לפני שמקליטים שוב
 }
 async function autoTalkLoop() {
+  invalidateSpeech();
   if (wState.auto.on) { stopAutoTalk(); return; }
   if (!getGroqKey()) {
     aEl.status.textContent = 'צריך מפתח Groq: הגדרות ← "מפתח Groq להקלטה שקטה, לצילום ולתרגום".';
@@ -1195,7 +1226,9 @@ async function translateAutoText(r, pair) {
 aEl.btn.addEventListener('click', autoTalkLoop);
 aEl.loop.checked = loadJSON('tvt_autotalk_loop', false) === true;
 aEl.loop.addEventListener('change', () => saveJSON('tvt_autotalk_loop', aEl.loop.checked));
-document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') stopAutoTalk(); });
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'hidden') { clearTimeout(voiceTimer); stopAutoTalk(); }
+});
 
 function renderSttEngine() {
   const box = $('sttEngine');
@@ -1412,6 +1445,7 @@ function clearStaleResults() {
   }
 }
 function onLanguagesChanged() {
+  invalidateSpeech();
   if (state.micSession && (!state.activeMic || state.micSession.langKey !== langOf(state.activeMic))) stopRecognition(); // זיהוי הטלפון מאזין בשפה הקודמת
   cancelRequest('A');
   cancelRequest('B');
@@ -1425,6 +1459,7 @@ function onLanguagesChanged() {
 
 /* ---------- תור, פנים-אל-פנים, הגדלה ---------- */
 function setActiveTurn(turn) {
+  if (turn !== state.activeTurn) invalidateSpeech();
   state.activeTurn = turn;
   const isA = turn === 'A';
 
@@ -2024,6 +2059,7 @@ async function finishListening(session) {
 }
 
 function openListen() {
+  invalidateSpeech();
   stopRecognition();
   stopAutoTalk(); // שתי הקלטות במקביל מתחרות על המיקרופון
   stopSpeaking();
@@ -2099,6 +2135,7 @@ const cEl = {
 const cm = { open: false, session: 0, image: null, previewUrl: null, res: null, translated: '', target: 'he' };
 
 function openCam() {
+  invalidateSpeech();
   if (cm.open) return;
   stopRecognition();
   stopAutoTalk();
@@ -2109,6 +2146,7 @@ function openCam() {
   placeBanner();
 }
 function closeCam(fromPopState) {
+  invalidateSpeech();
   if (!cm.open) return;
   cm.open = false;
   cm.session++; // תשובה שתגיע אחרי הסגירה לא תוצג
@@ -2117,6 +2155,7 @@ function closeCam(fromPopState) {
   popOverlay('cam', fromPopState);
 }
 function camReset() {
+  invalidateSpeech();
   cEl.result.classList.add('hidden');
   cEl.retry.classList.add('hidden');
   cEl.share.classList.add('hidden');
@@ -2166,6 +2205,7 @@ async function handleImageFile(file) {
 }
 
 async function readCurrentImage(session) {
+  invalidateSpeech();
   if (!cm.image) return;
   cEl.retry.classList.add('hidden');
   cEl.status.textContent = `קורא ומתרגם ל${LANGUAGES[cm.target].nameHe}...`;
@@ -2226,7 +2266,11 @@ async function readCurrentImage(session) {
   addHistoryEntry('A', srcLang, cm.target, r.original || translation, translation, 'camera');
   if (el.autoSpeakToggle.checked && srcLang !== cm.target) {
     // לא מקריאים אוטומטית טקסט ארוך מצילום; רק משפט קצר, ורק כשהמספרים במקור ובתרגום זהים
-    if (translation.length <= 120 && !warnNumbers(r.original || '', translation, cm.target, true)) speakText(translation, cm.target, { auto: true });
+    const target = cm.target;
+    const current = () => cm.open && cm.session === session && cm.target === target && cm.translated === translation;
+    if (translation.length <= 120 && !warnNumbers(r.original || '', translation, target, true, current)) {
+      speakText(translation, target, { auto: true });
+    }
   }
   renderPrices(r.prices, srcLang, session);
 }
@@ -2256,26 +2300,36 @@ async function renderPrices(prices, srcLang, session) {
     li.appendChild(b);
     cEl.priceList.appendChild(li);
   }
-  // הספק והתאריך שלו בפועל (ExchangeRate-API או Frankfurter), ולא שעת ההורדה. הסכום בשקלים הוא הערכה.
-  const info = rateInfo(rates);
-  const asOf = info.asOf || new Date(rates.ts);
-  const when = asOf.toLocaleDateString('he-IL', { day: '2-digit', month: '2-digit', year: 'numeric' });
-  const staleNote = !info.stale ? '' : info.reason === 'offline' ? ' (שער ישן: לא היה חיבור לעדכון)' : ' (שער ישן)';
-  cEl.ratesInfo.textContent = '';
-  const t = document.createElement('span');
-  t.textContent = `הערכה בלבד. שער נכון ל-${when}${staleNote}${info.provider ? ' · מקור: ' : ''}`;
-  cEl.ratesInfo.appendChild(t);
-  if (info.provider) {
-    const link = document.createElement('a');
-    link.href = info.provider.url;
-    link.target = '_blank';
-    link.rel = 'noopener noreferrer';
-    link.className = 'underline';
-    link.textContent = info.provider.label;
-    cEl.ratesInfo.appendChild(link);
+  // הצילום עשוי לכלול מטבעות מתאריכים או מספקים שונים. מציגים רק את השערים שבהם השתמשנו.
+  cEl.ratesInfo.textContent = 'הערכה בלבד.';
+  let stale = false;
+  const now = Date.now();
+  for (const code of new Set(items.slice(0, 12).map(p => p.code))) {
+    const info = rateInfo(rates, now, code);
+    if (!info) continue;
+    stale ||= info.stale;
+    const line = document.createElement('span');
+    line.className = 'block';
+    line.dataset.currency = code;
+    const when = info.asOf?.toLocaleDateString('he-IL', {
+      day: '2-digit', month: '2-digit', year: 'numeric', timeZone: 'UTC'
+    });
+    const status = info.reason === 'unknown' ? 'שער לא מאומת' :
+      'שער נכון ל-' + when + (info.stale ? ' (שער ישן)' : '');
+    line.textContent = code + ' · ' + status;
+    if (info.provider) {
+      const link = document.createElement('a');
+      link.href = info.provider.url;
+      link.target = '_blank';
+      link.rel = 'noopener noreferrer';
+      link.className = 'underline';
+      link.textContent = info.provider.label;
+      line.append(' · מקור: ', link);
+    }
+    cEl.ratesInfo.appendChild(line);
   }
-  cEl.ratesInfo.classList.toggle('text-amber-300', !!info.stale);
-  cEl.ratesInfo.classList.toggle('text-slate-400', !info.stale);
+  cEl.ratesInfo.classList.toggle('text-amber-300', stale);
+  cEl.ratesInfo.classList.toggle('text-slate-400', !stale);
 }
 
 function updateCamKeyHint() { if (getGroqKey()) cEl.keyHint.classList.add('hidden'); }
@@ -2440,6 +2494,7 @@ function commitWrite() {
 }
 
 function scheduleWrite(ms = WRITE_DEBOUNCE_MS) {
+  invalidateSpeech();
   clearTimeout(wm.timer);
   clearTimeout(wm.verifyTimer);
   wm.timer = setTimeout(runWrite, ms);
@@ -2557,6 +2612,7 @@ if (window.visualViewport) {
 }
 
 function openWrite() {
+  invalidateSpeech();
   if (wm.open) return;
   stopRecognition();
   stopAutoTalk();
@@ -2576,6 +2632,7 @@ function openWrite() {
   keepScreenOn();
 }
 function closeWrite(fromPopState) {
+  invalidateSpeech();
   if (!wm.open) return;
   commitWrite();
   wm.open = false;
@@ -2588,6 +2645,7 @@ function closeWrite(fromPopState) {
 }
 // keepInput: המשתמש מחק בעצמו (נשארו אולי רק רווחים), ולכן לא נוגעים במה שבתיבה
 function clearWrite(keepInput = false) {
+  invalidateSpeech();
   commitWrite();
   clearTimeout(wm.timer);
   ++state.reqId.W;
@@ -2660,7 +2718,7 @@ wEl.speak.addEventListener('click', async () => {
   const r = await writeReady(true);
   if (!r) return;
   // מחיר, שעה או טלפון שהשתנו בתרגום: לא מקריאים בלי אישור
-  if (!warnNumbers(r.src, r.text, r.to, true)) speakText(r.text, r.to);
+  if (!warnNumbers(r.src, r.text, r.to, true, () => wm.open && writeCurrent() === r)) speakText(r.text, r.to);
 });
 wEl.big.addEventListener('click', async () => {
   const r = await writeReady(true);
@@ -2793,6 +2851,7 @@ function renderVoices() {
     b.textContent = '▶ השמע';
     b.setAttribute('aria-label', `השמע דוגמה ב${LANGUAGES[k].nameHe}`);
     b.addEventListener('click', () => {
+      invalidateSpeech();
       unlockAudio();
       speak(LANGUAGES[k].sample, k, { onError: e => showBanner(`ההקראה נכשלה (${e}). בדוק שהצליל פועל.`, 'warn') });
     });
@@ -2938,7 +2997,7 @@ async function runReadiness() {
     if (!voicesLoaded()) await pause(800);
     const missKeys = [...new Set([a, bl])].filter(k => !hasVoice(k));
     const miss = missKeys.map(k => LANGUAGES[k].nameHe);
-    if (missKeys.length && missKeys.every(k => NO_GOOGLE_VOICE.has(k))) return ['warn', `אין קול ב${miss.join(' וב')}: במנוע של Google אין קול כזה. מראים את התרגום על המסך עם "הגדל".`];
+    if (missKeys.length && missKeys.every(k => k === 'ka')) return ['warn', `אין קול ב${miss.join(' וב')}: במנוע של Google אין קול כזה. מראים את התרגום על המסך עם "הגדל".`];
     return miss.length ? ['warn', `חסר קול ב${miss.join(' וב')}. איך מתקינים: "קולות הקראה במכשיר" למטה.`] : ['ok', 'יש קול לשתי השפות.'];
   });
   add(`שיחון בלי רשת (${nB})`, () => {
@@ -3021,14 +3080,22 @@ function setGroqStatus(cls, msg) { gEl.status.className = `text-xs min-h-[1rem] 
 function syncGroqClass() { document.body.classList.toggle('no-groq', !getGroqKey()); }
 async function saveGroq() {
   const v = gEl.input.value.trim();
+  if (!v && $('tempGroqKey').checked) {
+    setGroqKey('', true);
+    gEl.input.value = getGroqKey();
+    $('tempGroqKey').checked = false;
+    syncGroqClass(); renderListenSetup();
+    setGroqStatus('text-slate-400', getGroqKey() ? 'המפתח הקודם שנשמר פעיל כעת.' : 'לא מוגדר מפתח.');
+    return;
+  }
   if (!v) { setGroqKey(''); syncGroqClass(); setGroqStatus('text-slate-400', 'לא מוגדר מפתח. הקלטה שקטה לא תהיה זמינה.'); renderListenSetup(); return; }
   if (!looksLikeGroqKey(v)) { setGroqStatus('text-amber-300', 'זה לא נראה כמו מפתח Groq (מתחיל ב-gsk_). בדוק שהעתקת את כולו.'); return; }
-  setGroqKey(v);
+  setGroqKey(v, $('tempGroqKey').checked);
   warnedGroqKey = false; // מפתח חדש: אם גם הוא לא תקין, מזהירים שוב
   syncGroqClass();
   renderListenSetup();
   updateCamKeyHint();
-  setGroqStatus('text-slate-400', 'נשמר. בודק שהמפתח עובד...');
+  setGroqStatus('text-slate-400', 'בודק שהמפתח עובד...');
   try { await testGroqKey(v); setGroqStatus('text-emerald-400', '✓ המפתח עובד. הקלטה שקטה זמינה.'); }
   catch (e) { setGroqStatus(e.code === 'auth' ? 'text-rose-300' : 'text-amber-300', e.message); }
 }
@@ -3039,13 +3106,20 @@ const mEl = { input: $('optGeminiKey'), save: $('saveGeminiBtn'), status: $('gem
 function setGeminiStatus(cls, msg) { mEl.status.className = `text-xs min-h-[1rem] ${cls}`; mEl.status.textContent = msg; }
 async function saveGemini() {
   const v = normalizeGeminiKey(mEl.input.value); // בלי רווחים ושורות שנכנסו בהעתקה
+  if (!v && $('tempGeminiKey').checked) {
+    setGeminiKey('', true);
+    mEl.input.value = getGeminiKey();
+    $('tempGeminiKey').checked = false;
+    setGeminiStatus('text-slate-400', getGeminiKey() ? 'המפתח הקודם שנשמר פעיל כעת.' : 'לא מוגדר מפתח.');
+    return;
+  }
   if (!v) { setGeminiKey(''); setGeminiStatus('text-slate-400', 'לא מוגדר מפתח. הבדיקה וההגייה יעבדו בלי Gemini.'); return; }
   if (/^gsk_/.test(v)) { setGeminiStatus('text-amber-300', 'זה מפתח של Groq. מפתח Gemini יוצרים ב-aistudio.google.com ← Get API key.'); return; }
   if (v.length < 24) { setGeminiStatus('text-amber-300', 'המפתח קצר מדי. מפתח Gemini מתחיל ב-AQ. (חדש) או ב-AIza (ישן). בדוק שהעתקת את כולו.'); return; }
   // פורמט לא מוכר לא נחסם: Google משנה פורמטים, והבדיקה מול השירות היא שמכריעה
   mEl.input.value = v;
-  setGeminiKey(v);
-  setGeminiStatus('text-slate-400', looksLikeGeminiKey(v) ? 'נשמר. בודק שהמפתח עובד...' : 'פורמט לא מוכר, בודק מול Google...');
+  setGeminiKey(v, $('tempGeminiKey').checked);
+  setGeminiStatus('text-slate-400', looksLikeGeminiKey(v) ? 'בודק שהמפתח עובד...' : 'פורמט לא מוכר, בודק מול Google...');
   try { await testGeminiKey(v); setGeminiStatus('text-emerald-400', '✓ המפתח עובד. הבדיקה וההגייה פעילות.'); }
   catch (e) { setGeminiStatus(e.code === 'auth' ? 'text-rose-300' : 'text-amber-300', e.message); }
 }
@@ -3059,7 +3133,7 @@ el.settings.addEventListener('close', () => {
   if (g && g !== getGroqKey() && looksLikeGroqKey(g)) { saveGroq(); saved.push('Groq'); }
   const m = normalizeGeminiKey(mEl.input.value);
   if (m && m !== getGeminiKey() && m.length >= 24 && !/^gsk_/.test(m)) { saveGemini(); saved.push('Gemini'); }
-  if (saved.length) showBanner(`מפתח ${saved.join(' ו-')} שהודבק נשמר. אם הוא לא עובד, תופיע הודעה בהגדרות.`, 'info');
+  if (saved.length) showBanner(`מפתח ${saved.join(' ו-')} שהודבק הוגדר. אם הוא לא עובד, תופיע הודעה בהגדרות.`, 'info');
 });
 mEl.assist.checked = geminiAssistOn();
 mEl.assist.addEventListener('change', () => setGeminiAssist(mEl.assist.checked));
@@ -3072,9 +3146,11 @@ function refreshSettingsInfo() {
   $('serverBlock').classList.toggle('hidden', !(getServer() || advanced));
   showServerState();
   mEl.input.value = getGeminiKey();
-  if (getGeminiKey()) setGeminiStatus('text-emerald-400', 'מפתח שמור ✓'); else setGeminiStatus('text-slate-400', 'לא מוגדר מפתח (רשות).');
+  $('tempGeminiKey').checked = isGeminiKeyTemporary();
+  if (getGeminiKey()) setGeminiStatus('text-emerald-400', isGeminiKeyTemporary() ? 'מפתח זמני עד לרענון הדף' : 'מפתח שמור ✓'); else setGeminiStatus('text-slate-400', 'לא מוגדר מפתח (רשות).');
   gEl.input.value = getGroqKey();
-  if (getGroqKey()) setGroqStatus('text-emerald-400', 'מפתח שמור ✓'); else setGroqStatus('text-slate-400', 'לא מוגדר מפתח.');
+  $('tempGroqKey').checked = isGroqKeyTemporary();
+  if (getGroqKey()) setGroqStatus('text-emerald-400', isGroqKeyTemporary() ? 'מפתח זמני עד לרענון הדף' : 'מפתח שמור ✓'); else setGroqStatus('text-slate-400', 'לא מוגדר מפתח.');
   el.optEmail.value = getEmail(); // מציגים את מה שבאמת שמור, לא טקסט שהוקלד ולא נשמר
   setEmailStatus(getEmail() ? 'saved' : 'none');
   renderVoices();
@@ -3097,6 +3173,7 @@ el.sendBtnA.addEventListener('click', () => { unlockAudio(); handleTranslate('A'
 el.sendBtnB.addEventListener('click', () => { unlockAudio(); handleTranslate('B', undefined, true); });
 
 for (const [side, input] of [['A', el.inputA], ['B', el.inputB]]) {
+  input.addEventListener('input', invalidateSpeech);
   input.addEventListener('keydown', e => {
     if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); unlockAudio(); handleTranslate(side); }
   });
@@ -3112,6 +3189,7 @@ for (const [side, btn] of [['A', el.speakOutBtnA], ['B', el.speakOutBtnB]]) {
 }
 
 el.testAudioBtn.addEventListener('click', () => {
+  invalidateSpeech();
   unlockAudio();
   if (state.activeMic) stopRecognition();
   const a = el.langA.value, b = el.langB.value;
@@ -3119,7 +3197,7 @@ el.testAudioBtn.addEventListener('click', () => {
   const fail = e => showBanner(`ההקראה נכשלה (${e}). בדוק שהצליל פועל.`, 'warn');
   // הדוגמה השנייה מתחילה רק כשהראשונה הסתיימה באמת (לא כשנעצרה)
   speak(LANGUAGES[a].sample, a, { onEnd: () => speak(LANGUAGES[b].sample, b, { onError: fail }), onError: fail });
-  if (!hasVoice(a) && voicesLoaded()) showBanner(`חסר קול ל${LANGUAGES[a].nameHe} במכשיר. ${missingVoiceTip(a)}`, 'warn');
+  if (!hasVoice(a) && voicesLoaded()) showBanner(`חסר קול ל${LANGUAGES[a].nameHe} במכשיר. ${missingVoiceTip}`, 'warn');
 });
 
 el.copyBtnA.addEventListener('click', () => copyOutput('A', el.copyBtnA));
@@ -3136,7 +3214,7 @@ if (navigator.share) {
 el.langA.addEventListener('change', onLanguagesChanged);
 el.langB.addEventListener('change', onLanguagesChanged);
 el.hotelInput.addEventListener('input', savePrefs);
-el.autoSpeakToggle.addEventListener('change', savePrefs);
+el.autoSpeakToggle.addEventListener('change', () => { clearTimeout(voiceTimer); savePrefs(); });
 el.autoTranslateOnStop.addEventListener('change', savePrefs);
 
 el.swapLangsBtn.addEventListener('click', () => {

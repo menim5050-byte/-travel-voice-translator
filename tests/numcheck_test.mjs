@@ -44,4 +44,10 @@ ok('legit reordering (date order in another language) does not alarm', numberMis
 ok('dotted date equals slashed date', numberMismatch('הטיסה ב-12.12.2026', 'Flight on 12/12/2026') === null);
 ok('dotted date with a changed day still alarms', numberMismatch('ב-12.12.2026', 'on 13/12/2026') !== null);
 ok('thousands with dots still one number', numberMismatch('מחיר 1.234.567', 'price 1,234,567') === null);
+for (const price of ['ეს ღირს 50 ლარი', '50 ₾', '₾ ５０', 'USD 50', '50 GEL', 'זה עולה 50 שקלים', '50 לארי', '50 ლარს']) {
+  const m = numberMismatch('זה לא עולה כסף', price);
+  ok('new money without source digits: ' + price, m && !m.source.length && m.extra[0] === '50');
+}
+ok('spelled amount still requires review', !!numberMismatch('חמישים לארי', '50 GEL'));
+ok('no numbers or no new amount', numberMismatch('זה בחינם', 'უფასოა') === null);
 console.log(`${pass}/${pass + fail} passed. FAILED: ${fail ? '[' + fail + ']' : '[]'}`); process.exit(fail ? 1 : 0);

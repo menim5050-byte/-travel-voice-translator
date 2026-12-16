@@ -50,7 +50,7 @@ def tag(i, letters): return ''.join(letters[int(d)] for d in str(i))
 S = {}
 def reset_state():
     S.clear()
-    S.update({'mm_qs': [], 'mm_map': {}, 'mm_mode': 'ok', 'gg_mode': 'fail', 'gg_map': {}, 'gg_qs': [],
+    S.update({'mm_qs': [], 'mm_pairs': [], 'mm_map': {}, 'mm_mode': 'ok', 'gg_mode': 'fail', 'gg_map': {}, 'gg_qs': [],
               'tr': None, 'tr_calls': [], 'batch': None, 'vision': None, 'asr': [], 'asr_calls': [], 'held': [],
               'fx_er': 'ok', 'fx_ecb': 'ok', 'fx_calls': [], 'bad_keys': set(), 'seen': []})
 def out_for(q, dst):
@@ -65,6 +65,7 @@ def mm_route(route):
     qs = urllib.parse.parse_qs(urllib.parse.urlparse(u).query)
     q = qs['q'][0]; src, dst = qs['langpair'][0].split('|')
     S['mm_qs'].append(q)
+    S['mm_pairs'].append((q, src, dst))
     if S['mm_mode'] == 'fail': route.abort(); return
     out = S['mm_map'].get(q)
     if out is None: out = q if S['mm_mode'] == 'echo' else out_for(q, dst)
@@ -393,9 +394,19 @@ def section_8(b):
     page.evaluate("localStorage.setItem('tvt_fx', JSON.stringify({ rates: { ILS: 1, GEL: 0.74 }, ts: Date.now() - 3 * 86400e3, updated: 'Sat, 28 Nov 2026 00:02:31 +0000', source: 'er' }))")
     S['fx_ecb'] = 'fail'
     page.evaluate("document.getElementById('galleryInput').value = ''"); page.set_input_files('#galleryInput', img_path)  # אותה תמונה שוב
-    page.wait_for_function("document.getElementById('camRatesInfo').textContent.includes('ישן')", timeout=10000)
+    # The previous photo may already say "old": wait for the provider from this photo.
+    page.wait_for_function("document.getElementById('camRatesInfo').textContent.includes('ExchangeRate-API')", timeout=10000)
     info, prices = page.inner_text('#camRatesInfo'), page.inner_text('#camPriceList')
     ok('prices: old cached rate without network -> marked old, ExchangeRate-API credit (its source)', 'ישן' in info and 'ExchangeRate-API' in info and '≈ ₪6.76' in prices, f'{info} | {prices}')
+    S['fx_ecb'] = 'ok'
+    page.evaluate("document.getElementById('galleryInput').value = ''")
+    page.set_input_files('#galleryInput', img_path)
+    page.wait_for_function("document.getElementById('camPriceList').textContent.includes('≈ ₪16')", timeout=10000)
+    info = page.inner_text('#camRatesInfo')
+    gel = page.locator('#camRatesInfo [data-currency="GEL"]').all_text_contents()
+    eur = page.locator('#camRatesInfo [data-currency="EUR"]').all_text_contents()
+    ok('mixed photo: GEL keeps its old date and provider', len(gel) == 1 and all(t in gel[0] for t in ['ישן','28.11.2026','ExchangeRate-API']), info)
+    ok('mixed photo: EUR uses backup only', len(eur) == 1 and 'Frankfurter' in eur[0] and '01.12.2026' in eur[0] and 'ExchangeRate' not in eur[0], info)
     ok('no JS errors (photo)', not errs, str(errs))
     ctx.close()
 
@@ -476,7 +487,7 @@ def section_10(b):
     ok('ambiguous (short, mixed, Whisper says Hebrew): asks who spoke, sends nothing yet', 'დილა דן' not in S['mm_qs'] and page.is_visible('#autoTalkStatus button[data-choice="A"]'))
     page.click('#autoTalkStatus button[data-choice="B"]')
     page.wait_for_function("document.getElementById('inputB').value === 'დილა דן'", timeout=8000); page.wait_for_timeout(600)
-    ok('after choosing speaker B: translated from Georgian to Hebrew', any('langpair=ka%7Che' in u for u in []) or 'დილა דן' in S['mm_qs'])
+    ok('after choosing speaker B: translated from Georgian to Hebrew', ('დილა דן', 'ka', 'he') in S['mm_pairs'])
     ok('no JS errors (auto speaker)', not errs, str(errs))
     ctx.close()
 
@@ -543,7 +554,82 @@ def section_13(b):
     ctx.close()
 
 
-SECTIONS = [section_1, section_2, section_3, section_4, section_5, section_6, section_7, section_8, section_9, section_10, section_11, section_12, section_13]
+def section_14(b):
+    reset_state()
+    ctx, page, errs = new_page(b, GROQ_OFF)
+    page.select_option('#langA','he'); page.select_option('#langB','ka')
+    page.check('#autoSpeakToggle')
+    def send(src, out):
+        S['mm_map'][src] = out
+        page.evaluate('window.__spoken = []')
+        page.fill('#inputA', src); page.press('#inputA','Enter')
+        page.wait_for_function("out => document.getElementById('outputA').textContent === out", arg=out, timeout=7000)
+    def stale_action(label):
+        visible = page.is_visible('#bannerActionBtn')
+        page.evaluate('window.__spoken = []; document.getElementById("bannerActionBtn").click()')
+        page.wait_for_timeout(200)
+        ok(label, not visible and not spoken(page), str(spoken(page)))
+    send('המחיר הוא 50 לארי', 'ეს ღირს 15 ლარი')
+    ok('unsafe price held before replacement', not spoken(page) and page.is_visible('#bannerActionBtn'))
+    send('נפגשים בשעה 14:30', 'ვხვდებით 14:30-ზე')
+    page.wait_for_function("window.__spoken.some(x => x.text.includes('14:30'))", timeout=4000)
+    stale_action('new sentence removes old speech action')
+    send('המחיר הוא 60 לארי', 'ეს ღირს 20 ლარი')
+    page.select_option('#langB','en')
+    stale_action('target change removes old speech action')
+    page.select_option('#langB','ka')
+    send('זה לא עולה כסף', 'ეს ღირს 50 ლარი')
+    page.wait_for_timeout(300)
+    ok('new price is held with explicit choice', not spoken(page) and page.is_visible('#bannerActionBtn'))
+    page.fill('#inputA','משפט אחר')
+    stale_action('editing input revokes old speech action')
+    send('תודה רבה','Thanks')
+    page.wait_for_timeout(300)
+    ok('short English greeting not labelled or spoken as Georgian', not spoken(page) and not page.get_attribute('#outputA','lang'))
+    page.evaluate("window.__voices=[{lang:'en-US'}]")
+    send('כן בבקשה', 'დიახ გთხოვთ')
+    page.evaluate("window.__voices.push({lang:'ka-GE'})")
+    page.wait_for_timeout(1200)
+    ok('voice available shortly after first lookup: exactly one automatic request', spoken(page) == ['დიახ გთხოვთ'], str(spoken(page)))
+    page.evaluate("window.__voices=[{lang:'en-US'}]")
+    send('תרגום לפני החלפה', 'ძველი პასუხი')
+    page.select_option('#langB','en')
+    page.evaluate("window.__voices.push({lang:'ka-GE'})")
+    page.wait_for_timeout(1100)
+    ok('late voice cannot speak after target switch', not spoken(page))
+    page.select_option('#langB','ka')
+    page.evaluate("window.__voices=[{lang:'en-US'}]")
+    send('הקראה ללא קול מתאים', 'სხვა პასუხი')
+    page.wait_for_timeout(1100)
+    ok('no matching Georgian voice: no wrong-language fallback', not spoken(page))
+    page.click('#speakOutBtnA'); page.wait_for_timeout(300)
+    ok('manual speech still available', spoken(page) == ['სხვა პასუხი'])
+    ok('no JS errors (additional checks)', not errs, str(errs))
+    ctx.close()
+
+
+def section_15(b):
+    reset_state()
+    ctx, page, errs = new_page(b)
+    ctx.route('https://generativelanguage.googleapis.com/**', lambda r: r.fulfill(status=200, headers=CORS, body='{"models":[]}'))
+    page.evaluate("localStorage.setItem('tvt_groq_key', 'gsk_' + 'c'.repeat(40))")
+    page.click('#settingsBtn')
+    for provider, val in [('Groq', KEY), ('Gemini', 'AQ.' + 'k' * 40)]:
+        page.check('#temp' + provider + 'Key')
+        page.fill('#opt' + provider + 'Key', val)
+    # Closing without clicking save also respects temporary mode.
+    page.click('#closeSettings')
+    page.wait_for_function("document.querySelector('body').classList.contains('no-groq') === false")
+    page.click('#settingsBtn')
+    ok('temporary keys active only in memory', page.input_value('#optGroqKey') == KEY and page.input_value('#optGeminiKey') == 'AQ.' + 'k' * 40)
+    ok('temporary keys never replace saved keys', page.evaluate("localStorage.getItem('tvt_groq_key') === 'gsk_' + 'c'.repeat(40) && !localStorage.getItem('tvt_gemini_key')"))
+    page.reload(); page.click('#settingsBtn')
+    ok('reload restores previous key and forgets temporary ones', page.input_value('#optGroqKey') == 'gsk_' + 'c' * 40 and page.input_value('#optGeminiKey') == '')
+    ok('no JS errors (temporary keys)', not errs, str(errs))
+    ctx.close()
+
+
+SECTIONS = [section_1, section_2, section_3, section_4, section_5, section_6, section_7, section_8, section_9, section_10, section_11, section_12, section_13, section_14, section_15]
 
 with sync_playwright() as p:
     b = p.chromium.launch(executable_path=CHROME if os.path.exists(CHROME) else None, headless=True, args=['--no-sandbox'])
