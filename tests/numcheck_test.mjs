@@ -50,4 +50,11 @@ for (const price of ['ეს ღირს 50 ლარი', '50 ₾', '₾ ５�
 }
 ok('spelled amount still requires review', !!numberMismatch('חמישים לארי', '50 GEL'));
 ok('no numbers or no new amount', numberMismatch('זה בחינם', 'უფასოა') === null);
+// סקירה 16.12.2026: מילים באנגלית שהן גם קוד מטבע באותיות קטנות אינן מחיר
+for (const [src, out] of [['תנסה שתיים מאלה', 'Try 2 of these'], ['ג׳ל לשיער, שתי שפופרות', 'hair gel, 2 tubes'], ['ניסיתי שלוש פעמים', 'I will try 3 times']]) {
+  ok('ordinary English word is not a currency: ' + out, numberMismatch(src, out) === null);
+}
+ok('currency code in capitals still counts: 2 TRY', !!numberMismatch('זה לא עולה כסף', 'It costs 2 TRY'));
+ok('shekels spelled in English count as money', !!numberMismatch('עשרים שקל', '20 shekels'));
+for (const out of ['50 gel', '50 nis', '20 usd', '50gel']) ok('lowercase code right after an amount counts: ' + out, !!numberMismatch('חמישים לארי', out));
 console.log(`${pass}/${pass + fail} passed. FAILED: ${fail ? '[' + fail + ']' : '[]'}`); process.exit(fail ? 1 : 0);

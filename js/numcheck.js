@@ -75,7 +75,12 @@ export function extractTokens(text) {
 export function extractNumbers(text) { return extractTokens(text).map(t => [...t.values][0]).sort(); }
 
 // גם אם אין ספרות במקור, תוספת של סכום כספי טעונה בדיקה. מספר במילים יכול להיות תקין.
-const MONEY = /\p{Sc}|(?<!\p{L})(?:gel|ils|nis|usd|eur|gbp|thb|aed|try|jpy|rub|ron|lari|ლარ(?:ი|ს|ის)?|лари|לארי|שקל(?:ים)?|ש["״]?ח|דולר(?:ים)?|אירו|יורו|euro[s]?|dollar[s]?|baht|บาท)(?!\p{L})/iu;
+// קודי מטבע רק באותיות גדולות: "try" ו-"gel" באנגלית רגילה ("Try 2", "hair gel") אינם מחיר.
+const MONEY_CODE = /(?<!\p{L})(?:GEL|ILS|NIS|USD|EUR|GBP|THB|AED|TRY|JPY|RUB|RON)(?!\p{L})/u;
+const MONEY_WORD = /\p{Sc}|(?<!\p{L})(?:lari|ლარ(?:ი|ს|ის)?|лари|לארי|שקל(?:ים)?|ש["״]?ח|דולר(?:ים)?|אירו|יורו|euros?|dollars?|shekels?|baht|บาท)(?!\p{L})/iu;
+// קוד באותיות קטנות נחשב רק מיד אחרי מספר ("50 gel", "20 usd"). "Try 2" ו-"hair gel, 2" אינם מחיר.
+const MONEY_CODE_AFTER_NUMBER = /\p{Nd}\s*(?:gel|ils|nis|usd|eur|gbp|thb|aed|try|jpy|rub|ron)(?!\p{L})/iu;
+const hasMoney = t => MONEY_CODE.test(t) || MONEY_WORD.test(t) || MONEY_CODE_AFTER_NUMBER.test(t);
 
 /**
  * משווה מספרים במקור ובתרגום. מחזירה null אם אין פער או שאין מה לבדוק,
@@ -84,7 +89,7 @@ const MONEY = /\p{Sc}|(?<!\p{L})(?:gel|ils|nis|usd|eur|gbp|thb|aed|try|jpy|rub|r
  */
 export function numberMismatch(source, translated) {
   const a = extractTokens(source);
-  if (!a.length && !MONEY.test(translated)) return null;
+  if (!a.length && !hasMoney(translated)) return null;
   const b = extractTokens(translated);
   const used = new Array(b.length).fill(false);
   const missing = [];
