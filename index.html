@@ -13,7 +13,7 @@
   <meta name="mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-title" content="מתורגמן" />
-  <link rel="stylesheet" href="css/styles.css?v=5c8e2c616d" />
+  <link rel="stylesheet" href="css/styles.css?v=a472ec32a8" />
 </head>
 <body class="bg-slate-950 text-slate-100 min-h-screen flex flex-col">
 
@@ -610,16 +610,12 @@
           <input id="optGroqKey" type="password" dir="ltr" autocomplete="off" spellcheck="false" placeholder="gsk_..." class="flex-1 min-w-0 bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-slate-100 placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-indigo-500" />
           <button id="saveGroqBtn" type="button" class="shrink-0 min-w-[5.5rem] px-3 rounded-lg bg-indigo-600 hover:bg-indigo-500 active:scale-95 text-white transition font-semibold">שמור ובדוק</button>
         </div>
-        <label class="flex items-start gap-2 text-slate-300 cursor-pointer select-none">
-          <input id="tempGroqKey" type="checkbox" class="mt-1 h-4 w-4 accent-indigo-500" />
-          <span>השתמש במפתח Groq החדש עד לרענון הדף בלבד. מפתח שנשמר בעבר יישאר במכשיר ויחזור לפעול לאחר הרענון.</span>
-        </label>
         <p id="groqStatus" class="text-xs min-h-[1rem]" aria-live="polite"></p>
         <label class="flex items-start gap-2 text-slate-300 cursor-pointer select-none">
           <input id="optGroqTranslate" type="checkbox" class="mt-1 h-4 w-4 accent-indigo-500" checked />
           <span>להשתמש ב-Groq גם לתרגום <span class="text-slate-400 text-xs">(תרגום טבעי ומדויק יותר, בלי שרת ובלי הרשמה נוספת. אם Groq לא זמין, עוברים לבד לשירותים הרגילים)</span></span>
         </label>
-        <p class="text-xs text-slate-400 leading-relaxed">יוצרים מפתח בחינם: <bdi dir="ltr">console.groq.com → API Keys → Create API Key</bdi>, ומדביקים כאן. אפשר לבחור אם לשמור את המפתח בדפדפן או להשתמש בו זמנית. כשהתרגום ב-Groq דלוק, הטקסט לתרגום נשלח ל-Groq.</p>
+        <p class="text-xs text-slate-400 leading-relaxed">יוצרים מפתח בחינם: <bdi dir="ltr">console.groq.com → API Keys → Create API Key</bdi>, ומדביקים כאן. המפתח נשמר רק בטלפון הזה, ומי שיש לו את הקישור לא יכול להשתמש בו. כשהתרגום ב-Groq דלוק, הטקסט לתרגום נשלח ל-Groq.</p>
       </div>
 
       <div class="border-t border-slate-800 pt-3 flex flex-col gap-1.5">
@@ -628,16 +624,12 @@
           <input id="optGeminiKey" type="password" dir="ltr" autocomplete="off" spellcheck="false" placeholder="AQ.... או AIza..." class="flex-1 min-w-0 bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-slate-100 placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-indigo-500" />
           <button id="saveGeminiBtn" type="button" class="shrink-0 min-w-[5.5rem] px-3 rounded-lg bg-indigo-600 hover:bg-indigo-500 active:scale-95 text-white transition font-semibold">שמור ובדוק</button>
         </div>
-        <label class="flex items-start gap-2 text-slate-300 cursor-pointer select-none">
-          <input id="tempGeminiKey" type="checkbox" class="mt-1 h-4 w-4 accent-indigo-500" />
-          <span>השתמש במפתח Gemini החדש עד לרענון הדף בלבד. מפתח שנשמר בעבר יישאר במכשיר ויחזור לפעול לאחר הרענון.</span>
-        </label>
         <p id="geminiStatus" class="text-xs min-h-[1rem]" aria-live="polite"></p>
         <label class="flex items-start gap-2 text-slate-300 cursor-pointer select-none">
           <input id="optGeminiAssist" type="checkbox" class="mt-1 h-4 w-4 accent-indigo-500" checked />
           <span>בדיקה אוטומטית עם Gemini <span class="text-slate-400 text-xs">(אחרי כל תרגום לשפה שאינה עברית או אנגלית: בדיקת משמעות עצמאית, תרגום חלופי כשיש חשד, והגייה בעברית ובאותיות לטיניות ליפנית, סינית, תאית, קוריאנית, ערבית, רוסית, הינדית ויוונית)</span></span>
         </label>
-        <p class="text-xs text-slate-400 leading-relaxed">מפתח בחינם: <bdi dir="ltr">aistudio.google.com → Get API key</bdi>. אפשר לבחור בשימוש זמני. הטקסט המתורגם נשלח ל-Google. לפי התנאים של Google, בשכבה החינמית התוכן עשוי לשמש לשיפור השירותים שלה. אל תתרגם מידע אישי רגיש כשהאפשרות דלוקה. ההגייה משוערת בלבד.</p>
+        <p class="text-xs text-slate-400 leading-relaxed">מפתח בחינם: <bdi dir="ltr">aistudio.google.com → Get API key</bdi>. נשמר רק בטלפון הזה. הטקסט המתורגם נשלח ל-Google; לפי התנאים של Google, בשכבה החינמית התוכן עשוי לשמש לשיפור השירותים שלה. אל תתרגם מידע אישי רגיש כשהאפשרות דלוקה. ההגייה משוערת בלבד.</p>
       </div>
 
       <div class="border-t border-slate-800 pt-3 flex items-center justify-between gap-3">
@@ -683,20 +675,20 @@
   <!-- כתובת עם גרסה לכל קובץ, כדי שהדפדפן לעולם לא יערבב קובץ ישן עם חדש. נכתב אוטומטית ע"י tools/stamp-sw.py -->
   <script type="importmap">
   { "imports": {
-    "./js/app.js": "./js/app.js?v=5c8e2c616d",
-    "./js/languages.js": "./js/languages.js?v=5c8e2c616d",
-    "./js/phrasebook.js": "./js/phrasebook.js?v=5c8e2c616d",
-    "./js/translate.js": "./js/translate.js?v=5c8e2c616d",
-    "./js/speech.js": "./js/speech.js?v=5c8e2c616d",
-    "./js/recorder.js": "./js/recorder.js?v=5c8e2c616d",
-    "./js/transcribe.js": "./js/transcribe.js?v=5c8e2c616d",
-    "./js/vision.js": "./js/vision.js?v=5c8e2c616d",
-    "./js/currency.js": "./js/currency.js?v=5c8e2c616d",
-    "./js/numcheck.js": "./js/numcheck.js?v=5c8e2c616d",
-    "./js/gemini.js": "./js/gemini.js?v=5c8e2c616d",
-    "./js/ui-strings.js": "./js/ui-strings.js?v=5c8e2c616d"
+    "./js/app.js": "./js/app.js?v=a472ec32a8",
+    "./js/languages.js": "./js/languages.js?v=a472ec32a8",
+    "./js/phrasebook.js": "./js/phrasebook.js?v=a472ec32a8",
+    "./js/translate.js": "./js/translate.js?v=a472ec32a8",
+    "./js/speech.js": "./js/speech.js?v=a472ec32a8",
+    "./js/recorder.js": "./js/recorder.js?v=a472ec32a8",
+    "./js/transcribe.js": "./js/transcribe.js?v=a472ec32a8",
+    "./js/vision.js": "./js/vision.js?v=a472ec32a8",
+    "./js/currency.js": "./js/currency.js?v=a472ec32a8",
+    "./js/numcheck.js": "./js/numcheck.js?v=a472ec32a8",
+    "./js/gemini.js": "./js/gemini.js?v=a472ec32a8",
+    "./js/ui-strings.js": "./js/ui-strings.js?v=a472ec32a8"
   } }
   </script>
-  <script type="module" src="js/app.js?v=5c8e2c616d"></script>
+  <script type="module" src="js/app.js?v=a472ec32a8"></script>
 </body>
 </html>

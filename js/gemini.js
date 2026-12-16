@@ -11,18 +11,8 @@ const ON_KEY = 'tvt_gemini_assist';
 export const PRON_LANGS = new Set(['ja', 'zh', 'th', 'ko', 'ar', 'ru', 'hi', 'el', 'ka']);
 const FALLBACK_MODELS = ['gemini-flash-lite-latest', 'gemini-flash-latest'];
 
-// Optional in-memory override. A pre-existing saved key is never overwritten in temporary mode.
-let temporaryKey = '';
-export const isGeminiKeyTemporary = () => !!temporaryKey;
-export function getGeminiKey() {
-  if (temporaryKey) return temporaryKey;
-  try { return localStorage.getItem(KEY) || ''; } catch { return ''; }
-}
-export function setGeminiKey(v, temporary = false) {
-  temporaryKey = temporary ? v : '';
-  if (temporary) return;
-  try { v ? localStorage.setItem(KEY, v) : localStorage.removeItem(KEY); } catch { /* ignore */ }
-}
+export function getGeminiKey() { try { return localStorage.getItem(KEY) || ''; } catch { return ''; } }
+export function setGeminiKey(v) { try { v ? localStorage.setItem(KEY, v) : localStorage.removeItem(KEY); } catch { /* ignore */ } }
 // מפתחות ישנים מתחילים ב-AIza. מאמצע 2026 Google מנפיקה ב-AI Studio מפתחות חדשים שמתחילים ב-AQ. (Auth key).
 // שני הסוגים עובדים בכתובת הרגילה של Gemini עם הכותרת x-goog-api-key, שבה האפליקציה משתמשת.
 export const normalizeGeminiKey = v => String(v || '').replace(/\s+/g, '');

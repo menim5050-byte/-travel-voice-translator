@@ -609,27 +609,68 @@ def section_14(b):
 
 
 def section_15(b):
+    # סקירה 16.12.2026: במצב "דברו" הרציף, קול גאורגי שנטען באיחור הוקרא בזמן שההקלטה הבאה כבר רצה
     reset_state()
-    ctx, page, errs = new_page(b)
-    ctx.route('https://generativelanguage.googleapis.com/**', lambda r: r.fulfill(status=200, headers=CORS, body='{"models":[]}'))
-    page.evaluate("localStorage.setItem('tvt_groq_key', 'gsk_' + 'c'.repeat(40))")
-    page.click('#settingsBtn')
-    for provider, val in [('Groq', KEY), ('Gemini', 'AQ.' + 'k' * 40)]:
-        page.check('#temp' + provider + 'Key')
-        page.fill('#opt' + provider + 'Key', val)
-    # Closing without clicking save also respects temporary mode.
-    page.click('#closeSettings')
-    page.wait_for_function("document.querySelector('body').classList.contains('no-groq') === false")
-    page.click('#settingsBtn')
-    ok('temporary keys active only in memory', page.input_value('#optGroqKey') == KEY and page.input_value('#optGeminiKey') == 'AQ.' + 'k' * 40)
-    ok('temporary keys never replace saved keys', page.evaluate("localStorage.getItem('tvt_groq_key') === 'gsk_' + 'c'.repeat(40) && !localStorage.getItem('tvt_gemini_key')"))
-    page.reload(); page.click('#settingsBtn')
-    ok('reload restores previous key and forgets temporary ones', page.input_value('#optGroqKey') == 'gsk_' + 'c' * 40 and page.input_value('#optGeminiKey') == '')
-    ok('no JS errors (temporary keys)', not errs, str(errs))
+    init = WITH_KEY + GROQ_OFF + "localStorage.setItem('tvt_autotalk_loop','true'); localStorage.setItem('tvt_autoSpeak','1');"
+    ctx, page, errs = new_page(b, init)
+    page.select_option('#langA', 'he'); page.select_option('#langB', 'ka')
+    if not page.is_checked('#autoSpeakToggle'): page.check('#autoSpeakToggle')
+    page.evaluate("""() => {
+      window.__voices = [{lang:'he-IL'},{lang:'en-US'}];
+      window.__t = [];
+      const g = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+      navigator.mediaDevices.getUserMedia = async (...a) => { window.__t.push(['mic', performance.now()]); return g(...a); };
+      const sp = window.speechSynthesis.speak.bind(window.speechSynthesis);
+      window.speechSynthesis.speak = u => { if (u.text.trim()) window.__t.push(['speak', performance.now()]); sp(u); };
+    }""")
+    S['mm_map']['שלום לכולם'] = 'გამარჯობა ყველას'
+    S['asr'].append({'language': 'hebrew', 'text': 'שלום לכולם'})
+    page.click('#autoTalkBtn'); page.wait_for_timeout(600); say(page)
+    page.wait_for_function("document.getElementById('outputA').textContent === 'გამარჯობა ყველას'", timeout=10000)
+    page.wait_for_timeout(150)
+    page.evaluate("window.__voices.push({lang:'ka-GE'})")
+    page.wait_for_function("window.__t.filter(x => x[0] === 'mic').length >= 2", timeout=10000)
+    log = page.evaluate('window.__t')
+    speaks = [t for k, t in log if k == 'speak']
+    mics = [t for k, t in log if k == 'mic']
+    ok('late Georgian voice: the translation is spoken once', len(speaks) == 1, str(log))
+    ok('late Georgian voice: the next recording starts only after the speech started', bool(speaks) and mics[1] > speaks[0], str(log))
+    page.click('#autoTalkBtn')  # עצירה
+    ok('no JS errors (late voice in the conversation loop)', not errs, str(errs))
     ctx.close()
 
 
-SECTIONS = [section_1, section_2, section_3, section_4, section_5, section_6, section_7, section_8, section_9, section_10, section_11, section_12, section_13, section_14, section_15]
+def section_16(b):
+    # סקירה 16.12.2026: כיבוי "הקראה אוטומטית" בזמן שניסיון הקראה ממתין השאיר את "דברו" תקוע ל-30 שניות
+    reset_state()
+    init = WITH_KEY + GROQ_OFF + "localStorage.setItem('tvt_autotalk_loop','true'); localStorage.setItem('tvt_autoSpeak','1');"
+    ctx, page, errs = new_page(b, init)
+    page.select_option('#langA', 'he'); page.select_option('#langB', 'ka')
+    if not page.is_checked('#autoSpeakToggle'): page.check('#autoSpeakToggle')
+    page.evaluate("""() => {
+      window.__voices = [{lang:'he-IL'},{lang:'en-US'}];
+      window.__t = [];
+      const g = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+      navigator.mediaDevices.getUserMedia = async (...a) => { window.__t.push(['mic', performance.now()]); return g(...a); };
+    }""")
+    S['mm_map']['שלום לכולם'] = 'გამარჯობა ყველას'
+    S['asr'].append({'language': 'hebrew', 'text': 'שלום לכולם'})
+    page.click('#autoTalkBtn'); page.wait_for_timeout(600); say(page)
+    page.wait_for_function("document.getElementById('outputA').textContent === 'გამარჯობა ყველას'", timeout=10000)
+    t0 = page.evaluate('performance.now()')
+    page.uncheck('#autoSpeakToggle')  # בתוך 0.65 שניות, כשניסיון ההקראה עוד ממתין
+    try:
+        page.wait_for_function("window.__t.filter(x => x[0] === 'mic').length >= 2", timeout=6000)
+        waited = page.evaluate('window.__t.filter(x => x[0] === "mic")[1][1]') - t0
+    except Exception:
+        waited = None
+    ok('turning auto-read off during a pending retry: the conversation goes on within 3 s', waited is not None and waited < 3000, str(waited))
+    page.click('#autoTalkBtn')
+    ok('no JS errors (auto-read off during a retry)', not errs, str(errs))
+    ctx.close()
+
+
+SECTIONS = [section_1, section_2, section_3, section_4, section_5, section_6, section_7, section_8, section_9, section_10, section_11, section_12, section_13, section_14, section_15, section_16]
 
 with sync_playwright() as p:
     b = p.chromium.launch(executable_path=CHROME if os.path.exists(CHROME) else None, headless=True, args=['--no-sandbox'])
