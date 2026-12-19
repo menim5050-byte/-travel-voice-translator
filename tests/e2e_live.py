@@ -49,6 +49,19 @@ def new_page(b, init='', width=390):
     return ctx, page, errs
 
 WITH_GEMINI = f"if (!localStorage.getItem('tvt_gemini_key')) localStorage.setItem('tvt_gemini_key','{GKEY}');"
+FAST = "if (!localStorage.getItem('tvt_live_mode')) localStorage.setItem('tvt_live_mode','fast');"
+# מיקרופון שנשלט מהבדיקה: צליל כש-window.__talk=true, שקט כשהוא false. עובר במסלול הקול האמיתי של Chrome.
+TONE_MIC = r"""
+(() => {
+  window.__talk = false;
+  navigator.mediaDevices.getUserMedia = async () => {
+    const ac = new AudioContext(); const osc = ac.createOscillator(); const g = ac.createGain(); const dst = ac.createMediaStreamDestination();
+    osc.frequency.value = 220; g.gain.value = 0; osc.connect(g); g.connect(dst); osc.start(); await ac.resume();
+    setInterval(() => { g.gain.value = window.__talk ? 0.5 : 0; }, 20);
+    return dst.stream;
+  };
+})();
+"""
 
 def section_1(b):
     ctx, page, errs = new_page(b)
@@ -70,7 +83,7 @@ def section_1(b):
     ctx.close()
 
 def section_2(b):
-    ctx, page, errs = new_page(b, WITH_GEMINI)
+    ctx, page, errs = new_page(b, WITH_GEMINI + FAST)
     page.click('#liveOpenBtn')
     page.click('#liveMeBtn')
     page.wait_for_function("document.getElementById('liveStatus').textContent.includes('דבר עכשיו')", timeout=8000)
@@ -134,7 +147,7 @@ def section_2(b):
 
 def section_3(b):
     # מפתח לא מתקבל בחיבור ישיר -> מפתח זמני (בקשת auth_tokens מדומה)
-    ctx, page, errs = new_page(b, WITH_GEMINI + "localStorage.removeItem('tvt_live_auth');")
+    ctx, page, errs = new_page(b, WITH_GEMINI + FAST + "localStorage.removeItem('tvt_live_auth');")
     calls = []
     def tok(route):
         calls.append({'headers': route.request.headers, 'body': json.loads(route.request.post_data or '{}'), 'url': route.request.url})
@@ -178,7 +191,48 @@ def section_4(b):
     ok('no page errors', not errs, errs)
     ctx.close()
 
-SECTIONS = [section_1, section_2, section_3, section_4]
+
+def section_5(b):
+    # משפט שלם (ברירת המחדל), עם מיקרופון שנשלט מהבדיקה
+    ctx, page, errs = new_page(b, WITH_GEMINI + TONE_MIC)
+    page.click('#liveOpenBtn')
+    ok('mode: "full sentence" is the default, with an explanation', page.get_attribute('#liveModeSentence', 'aria-pressed') == 'true' and 'שנייה של שקט' in page.inner_text('#liveModeHint'))
+    page.click('#liveMeBtn')
+    page.wait_for_function("document.getElementById('liveStatus').textContent.includes('מקשיב')", timeout=8000)
+    ok('sentence: status says listening', True)
+    page.wait_for_timeout(600)
+    audio = "() => window.__ws[0].sent.filter(m => m.realtimeInput && m.realtimeInput.audio)"
+    loud = "m => { const b = atob(m.realtimeInput.audio.data); let mx = 0; for (let i = 1; i < b.length; i += 2) mx = Math.max(mx, Math.abs((b.charCodeAt(i) << 24) >> 24)); return mx > 8; }"
+    page.evaluate("window.__talk = true")
+    page.wait_for_function("document.getElementById('liveStatus').textContent.includes('שומע')", timeout=4000)
+    ok('sentence: talking -> "hearing"', True)
+    page.wait_for_timeout(1500)
+    loud_while_talking = page.evaluate(f"({audio})().filter({loud}).length")
+    ok('sentence: voice is held while talking (not sent yet)', loud_while_talking == 0, loud_while_talking)
+    page.evaluate("window.__talk = false")
+    page.wait_for_function("document.getElementById('liveStatus').textContent.includes('מתרגם')", timeout=4000)
+    page.wait_for_timeout(800)
+    loud_after = page.evaluate(f"({audio})().filter({loud}).length")
+    ok('sentence: after 1s of silence the whole sentence is sent (~1.5s of voice)', 12 <= loud_after <= 20, loud_after)
+    page.evaluate("""() => { const s = window.__ws[0]; const pcm = btoa(String.fromCharCode(...new Uint8Array(9600)));
+        s.msg({ serverContent: { inputTranscription: { text: 'משפט שלם' } } });
+        s.msg({ serverContent: { modelTurn: { parts: [{ inlineData: { mimeType: 'audio/pcm;rate=24000', data: pcm } }] }, outputTranscription: { text: 'A full sentence.' } } });
+        s.msg({ serverContent: { turnComplete: true } }); }""")
+    page.wait_for_function("document.getElementById('liveStatus').textContent.includes('משמיע')", timeout=3000)
+    ok('sentence: translation plays -> "playing"', 'A full sentence.' in page.inner_text('#liveRows'))
+    page.wait_for_function("document.getElementById('liveStatus').textContent.includes('מקשיב')", timeout=4000)
+    ok('sentence: after playing, back to listening', True)
+    diag = page.evaluate("document.getElementById('liveDiagText').textContent")
+    ok('sentence: technical details show mode, bursts and the 24kHz player', 'mode: sentence' in diag and 'bursts 1' in diag and 'play: 24000Hz' in diag, diag)
+    # מעבר ל"מהיר" באמצע: החיבור מתחלף מיד
+    page.click('#liveModeFast')
+    page.wait_for_function("window.__ws.length === 2 && document.getElementById('liveStatus').textContent.includes('דבר עכשיו')", timeout=8000)
+    ok('switching to fast mid-session reconnects in fast mode, same side', page.get_attribute('#liveModeFast', 'aria-pressed') == 'true' and page.get_attribute('#liveMeBtn', 'aria-pressed') == 'true' and page.evaluate("localStorage.getItem('tvt_live_mode')") == 'fast')
+    page.click('#liveMeBtn')
+    ok('no page errors', not errs, errs)
+    ctx.close()
+
+SECTIONS = [section_1, section_2, section_3, section_4, section_5]
 
 with sync_playwright() as p:
     b = p.chromium.launch(executable_path=CHROME if os.path.exists(CHROME) else None, headless=True,

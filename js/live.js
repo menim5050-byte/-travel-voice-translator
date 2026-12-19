@@ -119,6 +119,49 @@ export const LIVE_ERRORS = {
 };
 
 /**
+ * מצב "משפט שלם": מחזיק את הקול של המשפט עד שהדובר מסיים (שנייה של שקט), ואז משחרר את כל המשפט בבת אחת.
+ * כך המודל מקבל את המשפט כולו לפני שהוא מתחיל לתרגם, במקום לתרגם מילה-מילה.
+ * בשקט הקול עובר הלאה (באיחור של 300ms), כדי שהחיבור יישאר פעיל והמודל ישמע את סוף הדיבור.
+ * זיהוי דיבור לפי עוצמה, יחסית לרעש הרקע שנמדד כל הזמן (יורד מהר, עולה לאט).
+ */
+export class SentenceGate {
+  constructor({ chunkMs = 100, startChunks = 2, endSilenceMs = 1000, maxMs = 12000, delayChunks = 3, minLevel = 0.02 } = {}) {
+    Object.assign(this, { chunkMs, startChunks, endSilenceMs, maxMs, delayChunks, minLevel });
+    this.state = 'idle'; this.pending = []; this.held = []; this.run = 0; this.quietMs = 0; this.heldMs = 0;
+    this.floor = 0.005; this.bursts = 0;
+  }
+  threshold() { return Math.max(this.minLevel, this.floor * 3); }
+  /** מחזיר { out: חתיכות לשליחה עכשיו, event: 'start' | 'end' | undefined }. muted: הטלפון משמיע, המיקרופון מושתק */
+  push(chunk, level, { muted = false } = {}) {
+    const th = this.threshold();
+    const loud = !muted && level > th, talking = !muted && level > th * 0.6;
+    // רעש הרקע: יורד מיד לרמה שקטה יותר, ועולה לאט (כ-10 שניות) ברעש קבוע. בזמן השתקה לא מודדים
+    if (!muted) this.floor = level < this.floor ? level : this.floor + (Math.min(level, 0.3) - this.floor) * 0.01;
+    if (this.state === 'idle') {
+      this.pending.push(chunk);
+      this.run = loud ? this.run + 1 : 0;
+      if (this.run >= this.startChunks) {
+        this.state = 'speech'; this.held = this.pending; this.pending = [];
+        this.heldMs = this.held.length * this.chunkMs; this.quietMs = 0;
+        return { out: [], event: 'start' };
+      }
+      const out = [];
+      while (this.pending.length > this.delayChunks) out.push(this.pending.shift());
+      return { out };
+    }
+    this.held.push(chunk); this.heldMs += this.chunkMs;
+    this.quietMs = talking ? 0 : this.quietMs + this.chunkMs;
+    if (this.quietMs >= this.endSilenceMs || this.heldMs >= this.maxMs) {
+      const out = this.held; this.held = []; this.state = 'idle'; this.run = 0; this.bursts++;
+      return { out, event: 'end' };
+    }
+    return { out: [] };
+  }
+  /** בעצירה: כל מה שמחכה יוצא מיד */
+  flush() { const r = [...this.pending, ...this.held]; this.pending = []; this.held = []; this.state = 'idle'; this.run = 0; return r; }
+}
+
+/**
  * מרכיב שורות משיחה מתמלולים שמגיעים בחתיכות: כל שורה = מה שנאמר + התרגום שלו.
  * שורה חדשה מתחילה כשמגיע דיבור חדש אחרי שהתרגום הקודם הסתיים (סוף תור, או 1.5 שניות בלי תרגום חדש).
  */
@@ -164,13 +207,36 @@ registerProcessor('tvt-live-capture', TvtLiveCapture);`;
  * אחרי 10 שניות בלי קטיעה, המאגר קטן בחזרה ב-100ms (לא פחות מ-300ms), כדי שהעיכוב לא יישאר גבוה לתמיד.
  */
 export class Player {
-  constructor(ctx, { lead = 0.3, maxLead = 0.7 } = {}) {
+  constructor(ctx, { lead = 0.3, maxLead = 0.7, hold = false, holdMax = 2, holdQuiet = 0.7 } = {}) {
     this.ctx = ctx; this.t = 0; this.srcs = new Set();
     this.lead = lead; this.minLead = lead; this.maxLead = maxLead; this.lastUnderrun = 0;
     this.chunks = 0; this.underruns = 0;
+    // hold (מצב משפט שלם): אוספים את התרגום ומשמיעים ברצף אחד, כשהוא נגמר או אחרי 2 שניות של קול
+    this.hold = hold; this.holdMax = holdMax; this.holdQuiet = holdQuiet; this.q = []; this.qDur = 0; this.qFirst = 0; this.qLast = 0;
     this.gain = ctx.createGain(); this.gain.connect(ctx.destination);
   }
-  play(f) {
+  /** נקודת הכניסה לחתיכת קול מתורגם */
+  enqueue(f) {
+    if (!f.length) return;
+    if (!this.hold || this.playing) { this.play(f); return; } // כבר משמיע: ממשיך ברצף
+    const now = this.ctx.currentTime;
+    if (!this.q.length) this.qFirst = now;
+    this.q.push(f); this.qDur += f.length / OUT_RATE; this.qLast = now;
+    if (this.qDur >= this.holdMax) this.release();
+  }
+  /** נקרא כמה פעמים בשנייה: משחרר כשהתרגום נעצר לרגע או כשחיכינו מספיק */
+  tick() {
+    if (!this.q.length) return;
+    const now = this.ctx.currentTime;
+    if (now - this.qLast >= this.holdQuiet || now - this.qFirst >= this.holdMax + 0.5) this.release();
+  }
+  release() {
+    if (!this.q.length) return;
+    const q = this.q; this.q = []; this.qDur = 0;
+    q.forEach((f, i) => this.play(f, i === 0 ? 0.08 : undefined)); // כבר חיכינו: מתחילים מיד, וכל השאר ברצף
+  }
+  get busy() { return this.playing || this.q.length > 0; }
+  play(f, leadOverride) {
     if (!f.length) return;
     const now = this.ctx.currentTime;
     const buf = this.ctx.createBuffer(1, f.length, OUT_RATE);
@@ -178,7 +244,8 @@ export class Player {
     const s = this.ctx.createBufferSource();
     s.buffer = buf; s.connect(this.gain);
     let start = this.t;
-    if (this.t < now + 0.02) {
+    if (this.t < now + 0.02 && leadOverride !== undefined) start = now + leadOverride;
+    else if (this.t < now + 0.02) {
       // ההשמעה התרוקנה. חתיכה שאיחרה במעט = קטיעה באמצע דיבור. הפסקה ארוכה יותר = משפט חדש
       if (this.t > 0 && now - this.t < 0.4) { this.underruns++; this.lastUnderrun = now; this.lead = Math.min(this.maxLead, this.lead + 0.1); }
       else if (this.lead > this.minLead && now - this.lastUnderrun > 10) { this.lead = Math.max(this.minLead, this.lead - 0.1); this.lastUnderrun = now; }
@@ -190,7 +257,7 @@ export class Player {
     this.srcs.add(s);
     s.onended = () => this.srcs.delete(s);
   }
-  flush() { for (const s of this.srcs) { try { s.stop(); } catch { /* ignore */ } } this.srcs.clear(); this.t = 0; }
+  flush() { for (const s of this.srcs) { try { s.stop(); } catch { /* ignore */ } } this.srcs.clear(); this.t = 0; this.q = []; this.qDur = 0; }
   get playing() { return this.ctx.currentTime < this.t; }
 }
 
@@ -232,8 +299,11 @@ export async function createLiveToken(key, setup, { fetchImpl = fetch, withSetup
  * on: { status(kind, text), row(row, rows), level(0..1), error(kind, detail), end(reason) }
  */
 export class LiveSession {
-  constructor({ key, target, on = {}, WebSocketImpl, fetchImpl } = {}) {
+  constructor({ key, target, mode = 'sentence', on = {}, WebSocketImpl, fetchImpl } = {}) {
     this.key = key; this.target = target; this.on = on;
+    this.mode = mode === 'fast' ? 'fast' : 'sentence';
+    this.gate = this.mode === 'sentence' ? new SentenceGate() : null;
+    this.sendQ = []; this.phase = '';
     this.WS = WebSocketImpl || globalThis.WebSocket;
     this.fetchImpl = fetchImpl || ((...a) => fetch(...a));
     this.rows = new TranscriptRows();
@@ -255,7 +325,7 @@ export class LiveSession {
     // להשמעה: נגן נפרד בקצב של התרגום (24kHz, כמו בדוגמה של Google), כך שכל החתיכות באותו קצב ואין "קליקים" בין חתיכות.
     // נוצר כאן, בתוך הלחיצה, כדי שהדפדפן יאפשר השמעה. אם לא נתמך, משמיעים דרך הנגן של המיקרופון.
     try { this.pctx = new AC({ sampleRate: OUT_RATE, latencyHint: 'playback' }); this.pctx.resume && this.pctx.resume(); } catch { this.pctx = null; }
-    this.player = new Player(this.pctx || this.ctx);
+    this.player = new Player(this.pctx || this.ctx, { hold: this.mode === 'sentence' });
     this.emit('status', 'mic', 'מבקש גישה למיקרופון…');
     try {
       this.stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
@@ -268,6 +338,35 @@ export class LiveSession {
     if (this.stopped) { this.cleanup(); return; }
     this.startedAt = this.lastActivity = Date.now();
     this.emit('status', 'live', 'דבר עכשיו');
+    if (this.gate) {
+      // שולח את התור בקצב של פי 4 מזמן אמת (משפט של 4 שניות יוצא בשנייה), ובודק את ההשמעה ואת שלב השיחה
+      this.pumpTimer = setInterval(() => this.pump(), 25);
+      this.setPhase('listening');
+    }
+  }
+
+  setPhase(p) {
+    if (this.phase === p) return;
+    this.phase = p;
+    if (p === 'translating') this.translatingAt = Date.now();
+    this.emit('phase', p);
+  }
+
+  sendAudio(d) {
+    if (!this.ws || this.ws.readyState !== 1) return;
+    this.sentSeconds += d.length / IN_RATE;
+    try { this.ws.send(JSON.stringify({ realtimeInput: { audio: { data: floatToPcm16Base64(d), mimeType: `audio/pcm;rate=${IN_RATE}` } } })); } catch { /* ignore */ }
+  }
+
+  pump() {
+    if (this.stopped) return;
+    if (this.pctx && this.pctx.state === 'suspended' && Date.now() - (this.resumeAt || 0) > 2000) { this.resumeAt = Date.now(); try { this.pctx.resume(); } catch { /* ignore */ } }
+    const c = this.sendQ.shift();
+    if (c && this.ready) this.sendAudio(c);
+    this.player.tick();
+    if (this.player.playing) this.setPhase('speaking');
+    else if (this.phase === 'speaking' && !this.player.busy && this.player.ctx.currentTime > this.player.t + 0.3) this.setPhase('listening');
+    else if (this.phase === 'translating' && !this.player.busy && Date.now() - (this.lastOutAt || 0) > 5000 && Date.now() - this.translatingAt > 5000) this.setPhase('listening');
   }
 
   async startCapture() {
@@ -281,8 +380,14 @@ export class LiveSession {
       this.emit('level', Math.min(1, lv * 6));
       const d = down(f);
       if (!this.ready || !d.length || !this.ws || this.ws.readyState !== 1) return;
-      this.sentSeconds += d.length / IN_RATE;
-      try { this.ws.send(JSON.stringify({ realtimeInput: { audio: { data: floatToPcm16Base64(d), mimeType: `audio/pcm;rate=${IN_RATE}` } } })); } catch { /* ignore */ }
+      if (!this.gate) { this.sendAudio(d); return; }
+      // משפט שלם. בזמן שהטלפון משמיע תרגום (ועוד 0.3 שניות), נשלח שקט: הטלפון לא יתרגם את עצמו
+      // רק כשהנגן באמת רץ: נגן מושהה (שיחת טלפון, חסימת השמעה) לא ישתיק את המיקרופון לתמיד
+      const p = this.player, speakingNow = p.ctx.state === 'running' && p.t > 0 && p.ctx.currentTime < p.t + 0.3;
+      const { out, event } = this.gate.push(speakingNow ? new Float32Array(d.length) : d, lv, { muted: speakingNow });
+      if (event === 'start') this.setPhase('hearing');
+      if (event === 'end') { this.setPhase('translating'); this.burstAt = Date.now(); this.burstsSent = (this.burstsSent || 0) + 1; }
+      for (const c of out) this.sendQ.push(c);
     };
     if (this.ctx.audioWorklet && globalThis.AudioWorkletNode) {
       const url = URL.createObjectURL(new Blob([CAPTURE_WORKLET], { type: 'application/javascript' }));
@@ -366,7 +471,14 @@ export class LiveSession {
   handle(m) {
     if (m.goAway) this.goAway = m.goAway;
     if (m.interrupted) this.interrupts = (this.interrupts || 0) + 1; // בתרגום לא קוטעים את הקול (כמו בדוגמה של Google)
-    for (const b of m.audio) { try { this.player.play(pcm16Base64ToFloat(b)); } catch { /* ignore */ } }
+    if (m.audio.length) {
+      this.lastOutAt = Date.now();
+      // זמן מסוף המשפט עד הקול המתורגם הראשון (להשוואה בין המצבים)
+      if (this.burstAt) { this.delays = (this.delays || []).concat((Date.now() - this.burstAt) / 1000).slice(-10); this.burstAt = 0; }
+    }
+    for (const b of m.audio) { try { this.player.enqueue(pcm16Base64ToFloat(b)); } catch { /* ignore */ } }
+    if (m.turnComplete || m.outDone) this.player.release();
+    if (m.turnComplete) this.turnsDone = (this.turnsDone || 0) + 1;
     let row = null;
     if (m.inText) { row = this.rows.addInput(m.inText); this.lastActivity = Date.now(); }
     if (m.outText) { row = this.rows.addOutput(m.outText); this.lastActivity = Date.now(); }
@@ -376,6 +488,7 @@ export class LiveSession {
 
   closedMidway(ev, detail) {
     const kind = classifyClose(ev.code, ev.reason);
+    if (this.player) this.player.release(); // מה שכבר הגיע נשמע עד הסוף
     const msg = this.goAway ? 'Google סגרה את החיבור בסוף הזמן המותר לשיחה אחת. לחץ שוב כדי להמשיך.'
       : kind === 'quota' ? LIVE_ERRORS.quota
       : ev.code === 1000 ? 'החיבור נסגר. לחץ שוב כדי להמשיך.'
@@ -398,15 +511,25 @@ export class LiveSession {
     if (this.stopped) return;
     this.stopped = true;
     this.releaseMic();
+    clearInterval(this.pumpTimer);
     const ws = this.ws;
     if (drain && this.ready && ws && ws.readyState === 1) {
-      this.ready = false; this.draining = true; this.drainSeen = false; this.drainLast = Date.now();
+      // משפט שלם: מה שעוד מחכה (משפט שנאמר ממש לפני העצירה) נשלח עכשיו, ואז מחכים קצת יותר לתרגום שלו
+      const rest = this.gate ? [...this.sendQ, ...this.gate.flush()] : [];
+      this.sendQ = [];
+      const hadSpeech = this.gate && (rest.length > this.gate.delayChunks || this.phase === 'translating');
+      if (this.gate && rest.length > this.gate.delayChunks) this.burstsSent = (this.burstsSent || 0) + 1;
+      for (const c of rest) this.sendAudio(c);
+      this.ready = false; this.draining = true; this.drainSeen = false;
+      this.drainStart = Date.now();
+      this.drainLast = Date.now() + (hadSpeech ? 2000 : 0);
+      const maxMs = hadSpeech ? 8000 : 4000;
       try { ws.send(JSON.stringify({ realtimeInput: { audioStreamEnd: true } })); } catch { /* ignore */ }
       this.drainTimer = setInterval(() => {
+        this.player && this.player.tick();
         const idle = Date.now() - this.drainLast;
-        if (idle > 1500 || Date.now() - this.drainStart > 4000) this.finishDrain();
+        if (idle > 1500 || Date.now() - this.drainStart > maxMs) this.finishDrain();
       }, 100);
-      this.drainStart = Date.now();
       return;
     }
     this.ready = false;
@@ -417,7 +540,9 @@ export class LiveSession {
 
   drainTick(m) {
     if (m.inText || m.outText || m.audio.length) this.drainLast = Date.now();
-    if (m.turnComplete || m.outDone) { this.drainSeen = true; this.drainLast = Date.now() - 800; } // סוף תור: עוד רגע קצר וסוגרים
+    // סוף תור: עוד רגע קצר וסוגרים. במשפט שלם: רק כשכל המשפטים שנשלחו קיבלו תרגום
+    const allDone = !this.gate || (this.turnsDone || 0) >= (this.burstsSent || 0);
+    if ((m.turnComplete || m.outDone) && allDone) { this.drainSeen = true; this.drainLast = Date.now() - 800; }
   }
 
   finishDrain() {
@@ -427,6 +552,7 @@ export class LiveSession {
     const ws = this.ws;
     this.ws = null;
     try { ws && ws.readyState <= 1 && ws.close(1000); } catch { /* ignore */ }
+    if (this.player) this.player.release(); // תרגום שעוד חיכה להשמעה נשמע עד הסוף
     this.closeAudio();
     this.emit('drained');
   }
@@ -452,7 +578,7 @@ export class LiveSession {
     setTimeout(() => { close(out); if (pctx && pctx !== out) close(pctx); if (ctx && ctx === out) close(ctx); }, wait);
   }
 
-  cleanup() { this.releaseMic(); this.closeAudio(); }
+  cleanup() { clearInterval(this.pumpTimer); this.releaseMic(); this.closeAudio(); }
 
   get speaking() { return !!(this.player && !this.stopped && this.player.playing); }
 }

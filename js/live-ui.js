@@ -14,6 +14,19 @@ const DIRS = {
 let hooks = {};
 let el = {};
 const st = { open: false, session: null, dir: null, timer: null, items: [], rowEls: new WeakMap(), lastDiag: '' };
+const MODE_KEY = 'tvt_live_mode';
+const MODE_HINT = {
+  sentence: 'מחכה שתסיים משפט (שנייה של שקט), מתרגם את כולו ומשמיע ברצף. עיכוב של 2-3 שניות. בזמן שהטלפון מדבר, המיקרופון לא שולח.',
+  fast: 'מתרגם תוך כדי דיבור. מהיר יותר, אבל התרגום והקול עלולים להיות קטועים.'
+};
+const PHASE_TEXT = {
+  listening: '🎙️ מקשיב… דבר עכשיו',
+  hearing: '👂 שומע… (שנייה של שקט = סוף המשפט)',
+  translating: '⏳ מתרגם את המשפט…',
+  speaking: '🔊 משמיע את התרגום… (המתן, המיקרופון מושתק)'
+};
+function getMode() { try { return localStorage.getItem(MODE_KEY) === 'fast' ? 'fast' : 'sentence'; } catch { return 'sentence'; } }
+function setMode(m) { try { localStorage.setItem(MODE_KEY, m); } catch { /* ignore */ } }
 
 export const liveIsOpen = () => st.open;
 
@@ -22,7 +35,8 @@ export function initLive(h) {
   el = {
     open: $('liveOpenBtn'), modal: $('liveModal'), close: $('liveCloseBtn'), keyHint: $('liveKeyHint'), keyBtn: $('liveKeyBtn'),
     me: $('liveMeBtn'), them: $('liveThemBtn'), meter: $('liveMeterBar'), timer: $('liveTimer'), status: $('liveStatus'),
-    rows: $('liveRows'), empty: $('liveEmpty'), copy: $('liveCopyBtn'), clear: $('liveClearBtn'), diag: $('liveDiagText')
+    rows: $('liveRows'), empty: $('liveEmpty'), copy: $('liveCopyBtn'), clear: $('liveClearBtn'), diag: $('liveDiagText'),
+    modeSentence: $('liveModeSentence'), modeFast: $('liveModeFast'), modeHint: $('liveModeHint')
   };
   if (!el.open || !el.modal) return;
   el.open.addEventListener('click', () => { hooks.unlockAudio && hooks.unlockAudio(); openLive(); });
@@ -31,6 +45,9 @@ export function initLive(h) {
   el.me.addEventListener('click', () => toggle('me'));
   el.them.addEventListener('click', () => toggle('them'));
   el.copy.addEventListener('click', copyAll);
+  el.modeSentence.addEventListener('click', () => chooseMode('sentence'));
+  el.modeFast.addEventListener('click', () => chooseMode('fast'));
+  paintMode();
   el.clear.addEventListener('click', clearRows);
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'hidden' && st.session) stopSession('התרגום נעצר כי יצאת מהאפליקציה.');
@@ -58,6 +75,25 @@ export function closeLive(fromPopState) {
   el.modal.classList.add('hidden');
   hooks.placeBanner && hooks.placeBanner();
   hooks.popOverlay && hooks.popOverlay(fromPopState);
+}
+
+function paintMode() {
+  const m = getMode();
+  for (const [b, k] of [[el.modeSentence, 'sentence'], [el.modeFast, 'fast']]) {
+    const on = m === k;
+    b.setAttribute('aria-pressed', on ? 'true' : 'false');
+    b.classList.toggle('bg-slate-700', on); b.classList.toggle('border-emerald-500', on); b.classList.toggle('text-white', on); b.classList.toggle('font-semibold', on);
+    b.classList.toggle('bg-slate-800', !on); b.classList.toggle('border-slate-700', !on); b.classList.toggle('text-slate-300', !on);
+  }
+  el.modeHint.textContent = MODE_HINT[m];
+}
+
+function chooseMode(m) {
+  if (getMode() === m) return;
+  setMode(m);
+  paintMode();
+  // באמצע שיחה: ממשיכים מיד באותו צד, במצב החדש
+  if (st.session && st.dir) { const d = st.dir; stopSession('', { drain: true }); startSession(d); }
 }
 
 function refreshKeyHint() {
@@ -100,9 +136,10 @@ function startSession(dirKey) {
   paintButtons();
   hooks.keepScreenOn && hooks.keepScreenOn();
   const session = new LiveSession({
-    key, target: d.target,
+    key, target: d.target, mode: getMode(),
     on: {
       status: (kind, text) => { if (st.session === session) setStatus(text, kind === 'live' ? 'live' : 'info'); },
+      phase: p => { if (st.session === session && PHASE_TEXT[p]) setStatus(PHASE_TEXT[p], 'live'); },
       level: v => { if (st.session === session) el.meter.style.width = Math.round(v * 100) + '%'; },
       row: row => { if (st.session === session || session.draining) { paintRow(row, d); hooks.keepScreenOn && hooks.keepScreenOn(); } },
       error: (kind, detail) => { if (st.session === session || !st.session) endUi(session, LIVE_ERRORS[kind] || LIVE_ERRORS.other, 'error', detail); },
@@ -178,7 +215,9 @@ function paintDiag(session, extra) {
   if (!el.diag || !session) return;
   const g = session.diag;
   const lines = [
-    `model: ${g.model || '-'}`, `auth: ${g.auth || '-'}`, `target: ${session.target}`,
+    `model: ${g.model || '-'}`, `auth: ${g.auth || '-'}`, `target: ${session.target} · mode: ${session.mode}`,
+    session.gate ? `sentence: bursts ${session.gate.bursts} · noise ${session.gate.floor.toFixed(3)} · threshold ${session.gate.threshold().toFixed(3)}` : '',
+    session.delays && session.delays.length ? `delay: end of sentence -> voice ${session.delays.map(x => x.toFixed(1)).join(', ')}s` : '',
     `audio: ${session.ctx ? Math.round(session.ctx.sampleRate) + 'Hz ' + session.ctx.state : '-'} · ${g.capture || '-'} · sent ${Math.round(session.sentSeconds)}s`,
     `mic: chunks ${session.micChunks || 0} · peak ${(session.micPeak || 0).toFixed(3)}`,
     session.player ? `play: ${session.pctx ? Math.round(session.pctx.sampleRate) + 'Hz' : 'shared'} · chunks ${session.player.chunks} · underruns ${session.player.underruns} · buffer ${Math.round(session.player.lead * 1000)}ms · interrupted ${session.interrupts || 0}` : '',

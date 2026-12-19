@@ -50,6 +50,74 @@ ok('rows: after a turn end, a new row', T.rows.length === 3);
 T.endTurn(); T.addOutput('Only output', 5000);
 ok('rows: translation without heard text still gets a row', T.rows.length === 4 && T.rows[3].tr === 'Only output');
 
+/* ---------- משפט שלם: שער המשפט ---------- */
+{
+  const mk = () => new Float32Array(1600);
+  const G = new L.SentenceGate();
+  const quiet = [], burst = [];
+  let sent = [];
+  for (let i = 0; i < 5; i++) sent.push(...G.push(mk(), 0.002).out);
+  ok('gate: silence passes on with a 300ms delay (keeps the line alive)', sent.length === 2 && G.state === 'idle');
+  let ev = []; sent = [];
+  for (let i = 0; i < 8; i++) { const r = G.push(mk(), 0.15); sent.push(...r.out); if (r.event) ev.push(r.event); }
+  // החתיכה הראשונה של הדיבור דוחפת החוצה חתיכת שקט ישנה אחת; מתחילת המשפט לא יוצא כלום
+  ok('gate: speech is held, nothing is sent while talking', sent.length === 1 && ev.join() === 'start' && G.state === 'speech', String(sent.length));
+  sent = [];
+  for (let i = 0; i < 5; i++) { const r = G.push(mk(), 0.002); sent.push(...r.out); if (r.event) ev.push(r.event); }
+  ok('gate: a short pause (0.5s) does not end the sentence', sent.length === 0 && G.state === 'speech');
+  for (let i = 0; i < 3; i++) { const r = G.push(mk(), 0.15); sent.push(...r.out); }
+  let end = null;
+  for (let i = 0; i < 12 && !end; i++) { const r = G.push(mk(), 0.002); if (r.event === 'end') end = r; }
+  // 2 חתיכות שקט לפני (הקשר) + 8 דיבור + 5 הפסקה + 3 דיבור + 10 שקט
+  ok('gate: 1s of silence ends the sentence and releases all of it at once', end && end.out.length === 2 + 8 + 5 + 3 + 10 && G.state === 'idle' && G.bursts === 1, end && end.out.length);
+  const G2 = new L.SentenceGate();
+  let e2 = null;
+  for (let i = 0; i < 200 && !e2; i++) { const r = G2.push(mk(), 0.2); if (r.event === 'end') e2 = r; }
+  ok('gate: a sentence longer than 12s is released anyway', e2 && e2.out.length <= 121);
+  const G3 = new L.SentenceGate();
+  for (let i = 0; i < 300; i++) G3.push(mk(), 0.05); // רעש קבוע ברחוב, 30 שניות
+  const starts = [];
+  for (let i = 0; i < 100; i++) { const r = G3.push(mk(), 0.05); if (r.event) starts.push(r.event); }
+  ok('gate: steady street noise stops counting as speech after it adapts', starts.length === 0 && G3.state === 'idle', `${starts} ${G3.floor.toFixed(3)}`);
+  let talk = null;
+  for (let i = 0; i < 4 && !talk; i++) { const r = G3.push(mk(), 0.3); if (r.event === 'start') talk = r; }
+  ok('gate: real speech above the street noise is still detected', !!talk);
+  const before = G3.floor;
+  for (let i = 0; i < 30; i++) G3.push(mk(), 0, { muted: true }); // הטלפון משמיע 3 שניות
+  const after = [];
+  for (let i = 0; i < 40; i++) { const r = G3.push(mk(), 0.05); if (r.event) after.push(r.event); }
+  ok('gate: while the phone speaks the noise level is kept, so street noise is still not speech afterwards', Math.abs(G3.floor - before) < 0.01 && after.length === 0, `${before.toFixed(3)} -> ${G3.floor.toFixed(3)} ${after}`);
+  const G4 = new L.SentenceGate();
+  for (let i = 0; i < 6; i++) G4.push(mk(), 0.2);
+  ok('gate: flush gives back what is held (for a stop mid-sentence)', G4.flush().length >= 6 && G4.state === 'idle');
+}
+
+/* ---------- משפט שלם: השמעה ברצף ---------- */
+{
+  const starts = [];
+  const ctx = { currentTime: 0, destination: {}, createGain: () => ({ gain: { value: 1 }, connect() {} }),
+    createBuffer: (c, len, rate) => { const d = new Float32Array(len); return { duration: len / rate, getChannelData: () => d }; },
+    createBufferSource: () => ({ connect() {}, start(t) { starts.push(t); }, stop() {} }) };
+  const P = new L.Player(ctx, { hold: true });
+  const chunk = () => new Float32Array(2400);
+  P.enqueue(chunk()); ctx.currentTime = 0.1; P.enqueue(chunk()); ctx.currentTime = 0.2; P.enqueue(chunk());
+  ok('hold: translated pieces are collected, not played yet', starts.length === 0 && P.busy);
+  ctx.currentTime = 0.5; P.tick();
+  ok('hold: still waiting while pieces may come', starts.length === 0);
+  ctx.currentTime = 0.95; P.tick();
+  ok('hold: 0.7s without a new piece -> plays the whole sentence in one go, no gaps', starts.length === 3 && Math.abs(starts[0] - 1.03) < 1e-9 && Math.abs(starts[1] - 1.13) < 1e-9 && Math.abs(starts[2] - 1.23) < 1e-9, starts.join(','));
+  ctx.currentTime = 1.1; P.enqueue(chunk());
+  ok('hold: a piece that comes while playing continues right after', starts.length === 4 && Math.abs(starts[3] - 1.33) < 1e-9);
+  const s2 = []; const ctx2 = { ...ctx, currentTime: 10, createBufferSource: () => ({ connect() {}, start(t) { s2.push(t); }, stop() {} }) };
+  const P2 = new L.Player(ctx2, { hold: true });
+  for (let i = 0; i < 20; i++) P2.enqueue(chunk());
+  ok('hold: after 2s of translated voice it starts playing without waiting for the end', s2.length === 20);
+  const s3 = []; const ctx3 = { ...ctx, currentTime: 0, createBufferSource: () => ({ connect() {}, start(t) { s3.push(t); }, stop() {} }) };
+  const P3 = new L.Player(ctx3, { hold: true });
+  P3.enqueue(chunk()); P3.release();
+  ok('hold: end of turn from Google releases at once', s3.length === 1);
+}
+
 /* ---------- השמעה חלקה (מאגר נגד קטיעות) ---------- */
 {
   const starts = [];
@@ -126,8 +194,8 @@ const fetchToken = async (url, init) => ({ ok: true, status: 200, text: async ()
 
 async function run(opts = {}) {
   const ev = { status: [], rows: 0, error: null, end: null, level: 0 };
-  const sess = new L.LiveSession({ key: 'AQ.secret+/=', target: opts.target || 'en', WebSocketImpl: FakeWS, fetchImpl: opts.fetchImpl || fetchToken,
-    on: { status: (k, t) => ev.status.push(k), row: () => ev.rows++, error: (k, d) => { ev.error = { k, d }; }, end: (msg, d) => { ev.end = { msg, d }; }, level: v => { ev.level = Math.max(ev.level, v); } } });
+  const sess = new L.LiveSession({ key: 'AQ.secret+/=', target: opts.target || 'en', mode: opts.mode || 'fast', WebSocketImpl: FakeWS, fetchImpl: opts.fetchImpl || fetchToken,
+    on: { status: (k, t) => ev.status.push(k), phase: p => (ev.phases = ev.phases || []).push(p), row: () => ev.rows++, error: (k, d) => { ev.error = { k, d }; }, end: (msg, d) => { ev.end = { msg, d }; }, level: v => { ev.level = Math.max(ev.level, v); } } });
   const p = sess.start();
   if (opts.stopEarly) { await sleep(opts.stopEarly); sess.stop(); }
   await p;
@@ -246,6 +314,80 @@ micDenied = false;
 navigator.onLine = false;
 { const e = {}; const x = new L.LiveSession({ key: 'k', target: 'en', WebSocketImpl: FakeWS, on: { error: k => { e.k = k; } } }); await x.start(); ok('offline: offline error', e.k === 'offline'); }
 navigator.onLine = true;
+
+// משפט שלם, מקצה לקצה עם שרת מדומה
+sockets = []; plan = () => 'ok'; localStorage.removeItem('tvt_live_auth');
+({ sess, ev } = await run({ mode: 'sentence' }));
+{
+  const w = sockets[0], node = nodes[nodes.length - 1];
+  const feed = (n, v) => { for (let i = 0; i < n; i++) node.port.onmessage({ data: new Float32Array(4800).fill(v) }); };
+  const audioSent = () => w.sent.filter(m => m.realtimeInput && m.realtimeInput.audio);
+  ok('sentence mode: player holds, phase starts at listening', sess.player.hold && ev.phases && ev.phases[0] === 'listening');
+  feed(5, 0); await sleep(150);
+  const n0 = audioSent().length;
+  ok('sentence mode: silence is sent (with 300ms delay)', n0 === 2, String(n0));
+  feed(10, 0.3); await sleep(150);
+  const n0b = audioSent().length;
+  ok('sentence mode: while talking nothing new is sent (one old silent piece at most)', n0b <= n0 + 1 && ev.phases.includes('hearing'), String(n0b - n0));
+  feed(10, 0); await sleep(700);
+  const burst = audioSent().slice(n0b);
+  ok('sentence mode: after 1s of silence the whole sentence goes out (paced, in order)', burst.length === 2 + 10 + 10 && ev.phases.includes('translating'), String(burst.length));
+  const loudBytes = burst.slice(2, 12).every(m => atob(m.realtimeInput.audio.data).charCodeAt(1) !== 0) && atob(burst[12].realtimeInput.audio.data).charCodeAt(1) === 0;
+  ok('sentence mode: the speech part really carries the voice', loudBytes);
+  w.msg({ serverContent: { outputTranscription: { text: 'Full sentence.' }, modelTurn: { parts: [{ inlineData: { mimeType: 'audio/pcm;rate=24000', data: L.floatToPcm16Base64(new Float32Array(2400)) } }] } } });
+  ok('sentence mode: translated voice waits for the end of the sentence', sess.pctx.played.length === 0);
+  w.msg({ serverContent: { turnComplete: true } });
+  await sleep(60);
+  ok('sentence mode: end of turn -> plays, phase speaking', sess.pctx.played.length === 1 && ev.phases.includes('speaking'));
+  const n1 = audioSent().length;
+  feed(4, 0.4); await sleep(200);
+  const during = audioSent().slice(n1);
+  ok('sentence mode: while the phone speaks, the mic sends silence (no echo)', during.length >= 1 && during.every(m => atob(m.realtimeInput.audio.data).split('').every(c => c === '\0')), String(during.length));
+  sess.pctx.currentTime = 5; await sleep(80);
+  ok('sentence mode: after the phone finishes, back to listening', ev.phases[ev.phases.length - 1] === 'listening');
+  // עצירה באמצע משפט: המשפט נשלח לפני סוף הזרם, והחיבור מחכה לתרגום
+  feed(6, 0.3); await sleep(60);
+  const n2 = audioSent().length;
+  sess.stop({ drain: true });
+  const after = w.sent.slice(w.sent.findIndex((m, i) => i >= 0 && false) + 1);
+  const endIdx = w.sent.findIndex(m => m.realtimeInput && m.realtimeInput.audioStreamEnd);
+  ok('sentence mode stop: the held sentence is sent before stream end', audioSent().length >= n2 + 6 && endIdx > 0 && w.sent.slice(0, endIdx).filter(m => m.realtimeInput && m.realtimeInput.audio).length === audioSent().length);
+  await sleep(1600);
+  ok('sentence mode stop: waits (>1.5s) for the translation of that sentence', w.readyState === 1 && sess.draining);
+  w.msg({ serverContent: { outputTranscription: { text: 'Last.' }, modelTurn: { parts: [{ inlineData: { mimeType: 'audio/pcm;rate=24000', data: L.floatToPcm16Base64(new Float32Array(2400)) } }] }, turnComplete: true } });
+  await sleep(900);
+  ok('sentence mode stop: plays it and closes', w.readyState === 3 && sess.pctx.played.length === 2 && sess.rows.rows[sess.rows.rows.length - 1].tr === 'Last.');
+}
+
+// משפט שלם: "מתרגם" בלי תשובה חוזר ל"מקשיב" אחרי 5 שניות; נגן מושהה לא משתיק את המיקרופון
+sockets = []; plan = () => 'ok';
+({ sess, ev } = await run({ mode: 'sentence' }));
+{
+  const w = sockets[0], node = nodes[nodes.length - 1];
+  const feed = (n, v) => { for (let i = 0; i < n; i++) node.port.onmessage({ data: new Float32Array(4800).fill(v) }); };
+  feed(3, 0); feed(5, 0.3); feed(10, 0);
+  ok('no reply: phase is translating', ev.phases[ev.phases.length - 1] === 'translating');
+  await sleep(5300);
+  ok('no reply: after 5s back to listening (not stuck on "translating")', ev.phases[ev.phases.length - 1] === 'listening', ev.phases.join(','));
+  // תרגום שמושמע, אבל הנגן מושהה (שיחת טלפון): המיקרופון לא נשאר מושתק
+  w.msg({ serverContent: { modelTurn: { parts: [{ inlineData: { mimeType: 'audio/pcm;rate=24000', data: L.floatToPcm16Base64(new Float32Array(24000)) } }] }, turnComplete: true } });
+  sess.pctx.state = 'suspended';
+  const n = w.sent.length;
+  feed(3, 0); feed(4, 0.4);
+  ok('paused player: the mic is not muted forever (speech is detected)', sess.gate.state === 'speech');
+  sess.pctx.state = 'running';
+  // עצירה עם שני משפטים בדרך: סוף התור של הראשון לא סוגר את החיבור לפני התרגום של השני
+  feed(12, 0); await sleep(600);
+  sess.pctx.currentTime = 100;
+  feed(4, 0.4);
+  sess.stop({ drain: true });
+  w.msg({ serverContent: { outputTranscription: { text: 'First.' }, turnComplete: true } });
+  await sleep(1200);
+  ok('stop with two sentences on the way: still waiting for the second translation', w.readyState === 1 && sess.draining, `${sess.turnsDone}/${sess.burstsSent}`);
+  w.msg({ serverContent: { outputTranscription: { text: 'Second.' }, turnComplete: true } });
+  await sleep(900);
+  ok('stop with two sentences: closes after the second', w.readyState === 3);
+}
 
 // עצירה בזמן התחברות: בלי הודעת שגיאה, בלי ניסיונות נוספים
 sockets = []; plan = () => 'hang';

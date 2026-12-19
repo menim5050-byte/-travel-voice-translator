@@ -13,7 +13,7 @@
   <meta name="mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-title" content="מתורגמן" />
-  <link rel="stylesheet" href="css/styles.css?v=906edef6d7" />
+  <link rel="stylesheet" href="css/styles.css?v=6593151bec" />
 </head>
 <body class="bg-slate-950 text-slate-100 min-h-screen flex flex-col">
 
@@ -542,6 +542,12 @@
           <span class="text-[11px] text-white/80">בכל שפה · הטלפון אומר בעברית</span>
         </button>
       </div>
+      <div class="flex items-center gap-2 text-xs" role="group" aria-label="סוג התרגום">
+        <span class="text-slate-400 shrink-0">תרגום:</span>
+        <button id="liveModeSentence" type="button" aria-pressed="true" class="flex-1 min-h-[44px] py-2 rounded-lg border text-sm transition">🎯 משפט שלם</button>
+        <button id="liveModeFast" type="button" aria-pressed="false" class="flex-1 min-h-[44px] py-2 rounded-lg border text-sm transition">⚡ מהיר</button>
+      </div>
+      <p id="liveModeHint" class="text-[11px] text-slate-400 leading-relaxed -mt-1"></p>
       <div class="flex items-center gap-3">
         <div class="flex-1 h-2 rounded-full bg-slate-800 overflow-hidden" aria-hidden="true"><div id="liveMeterBar" class="h-full w-0 bg-emerald-500"></div></div>
         <div id="liveTimer" dir="ltr" class="min-w-[3.5rem] text-center font-mono text-lg text-emerald-300">0:00</div>
@@ -718,22 +724,22 @@
   <!-- כתובת עם גרסה לכל קובץ, כדי שהדפדפן לעולם לא יערבב קובץ ישן עם חדש. נכתב אוטומטית ע"י tools/stamp-sw.py -->
   <script type="importmap">
   { "imports": {
-    "./js/app.js": "./js/app.js?v=906edef6d7",
-    "./js/languages.js": "./js/languages.js?v=906edef6d7",
-    "./js/phrasebook.js": "./js/phrasebook.js?v=906edef6d7",
-    "./js/translate.js": "./js/translate.js?v=906edef6d7",
-    "./js/speech.js": "./js/speech.js?v=906edef6d7",
-    "./js/recorder.js": "./js/recorder.js?v=906edef6d7",
-    "./js/transcribe.js": "./js/transcribe.js?v=906edef6d7",
-    "./js/vision.js": "./js/vision.js?v=906edef6d7",
-    "./js/currency.js": "./js/currency.js?v=906edef6d7",
-    "./js/numcheck.js": "./js/numcheck.js?v=906edef6d7",
-    "./js/gemini.js": "./js/gemini.js?v=906edef6d7",
-    "./js/live.js": "./js/live.js?v=906edef6d7",
-    "./js/live-ui.js": "./js/live-ui.js?v=906edef6d7",
-    "./js/ui-strings.js": "./js/ui-strings.js?v=906edef6d7"
+    "./js/app.js": "./js/app.js?v=6593151bec",
+    "./js/languages.js": "./js/languages.js?v=6593151bec",
+    "./js/phrasebook.js": "./js/phrasebook.js?v=6593151bec",
+    "./js/translate.js": "./js/translate.js?v=6593151bec",
+    "./js/speech.js": "./js/speech.js?v=6593151bec",
+    "./js/recorder.js": "./js/recorder.js?v=6593151bec",
+    "./js/transcribe.js": "./js/transcribe.js?v=6593151bec",
+    "./js/vision.js": "./js/vision.js?v=6593151bec",
+    "./js/currency.js": "./js/currency.js?v=6593151bec",
+    "./js/numcheck.js": "./js/numcheck.js?v=6593151bec",
+    "./js/gemini.js": "./js/gemini.js?v=6593151bec",
+    "./js/live.js": "./js/live.js?v=6593151bec",
+    "./js/live-ui.js": "./js/live-ui.js?v=6593151bec",
+    "./js/ui-strings.js": "./js/ui-strings.js?v=6593151bec"
   } }
   </script>
-  <script type="module" src="js/app.js?v=906edef6d7"></script>
+  <script type="module" src="js/app.js?v=6593151bec"></script>
 </body>
 </html>
