@@ -157,20 +157,36 @@ class TvtLiveCapture extends AudioWorkletProcessor {
 }
 registerProcessor('tvt-live-capture', TvtLiveCapture);`;
 
-class Player {
-  constructor(ctx) {
+/**
+ * השמעת התרגום. הקול מגיע מהרשת בחתיכות ובקצב לא אחיד, ולכן יש מאגר קטן (jitter buffer):
+ * כשההשמעה ריקה, החתיכה הבאה מתחילה רק אחרי 300ms, כדי שעיכוב קטן ברשת לא יקטע את הקול.
+ * אם החתיכה הבאה איחרה בפחות מ-0.4 שניות (קטיעה באמצע דיבור, לא הפסקה בין משפטים), המאגר גדל ב-100ms, עד 700ms.
+ * אחרי 10 שניות בלי קטיעה, המאגר קטן בחזרה ב-100ms (לא פחות מ-300ms), כדי שהעיכוב לא יישאר גבוה לתמיד.
+ */
+export class Player {
+  constructor(ctx, { lead = 0.3, maxLead = 0.7 } = {}) {
     this.ctx = ctx; this.t = 0; this.srcs = new Set();
+    this.lead = lead; this.minLead = lead; this.maxLead = maxLead; this.lastUnderrun = 0;
+    this.chunks = 0; this.underruns = 0;
     this.gain = ctx.createGain(); this.gain.connect(ctx.destination);
   }
   play(f) {
     if (!f.length) return;
+    const now = this.ctx.currentTime;
     const buf = this.ctx.createBuffer(1, f.length, OUT_RATE);
     buf.getChannelData(0).set(f);
     const s = this.ctx.createBufferSource();
     s.buffer = buf; s.connect(this.gain);
-    const start = Math.max(this.ctx.currentTime + 0.05, this.t);
+    let start = this.t;
+    if (this.t < now + 0.02) {
+      // ההשמעה התרוקנה. חתיכה שאיחרה במעט = קטיעה באמצע דיבור. הפסקה ארוכה יותר = משפט חדש
+      if (this.t > 0 && now - this.t < 0.4) { this.underruns++; this.lastUnderrun = now; this.lead = Math.min(this.maxLead, this.lead + 0.1); }
+      else if (this.lead > this.minLead && now - this.lastUnderrun > 10) { this.lead = Math.max(this.minLead, this.lead - 0.1); this.lastUnderrun = now; }
+      start = now + this.lead;
+    }
     s.start(start);
     this.t = start + buf.duration;
+    this.chunks++;
     this.srcs.add(s);
     s.onended = () => this.srcs.delete(s);
   }
@@ -234,9 +250,12 @@ export class LiveSession {
     if (typeof navigator !== 'undefined' && navigator.onLine === false) { this.fail('offline'); return; }
     const AC = globalThis.AudioContext || globalThis.webkitAudioContext;
     if (!AC || !this.WS || !(navigator.mediaDevices && navigator.mediaDevices.getUserMedia)) { this.fail('audio'); return; }
-    try { this.ctx = new AC({ latencyHint: 'interactive' }); } catch { this.fail('audio'); return; }
+    try { this.ctx = new AC({ latencyHint: 'playback' }); } catch { this.fail('audio'); return; } // מאגר גדול יותר = פחות קטיעות בטלפון
     try { this.ctx.resume && this.ctx.resume(); } catch { /* ignore */ }
-    this.player = new Player(this.ctx);
+    // להשמעה: נגן נפרד בקצב של התרגום (24kHz, כמו בדוגמה של Google), כך שכל החתיכות באותו קצב ואין "קליקים" בין חתיכות.
+    // נוצר כאן, בתוך הלחיצה, כדי שהדפדפן יאפשר השמעה. אם לא נתמך, משמיעים דרך הנגן של המיקרופון.
+    try { this.pctx = new AC({ sampleRate: OUT_RATE, latencyHint: 'playback' }); this.pctx.resume && this.pctx.resume(); } catch { this.pctx = null; }
+    this.player = new Player(this.pctx || this.ctx);
     this.emit('status', 'mic', 'מבקש גישה למיקרופון…');
     try {
       this.stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
@@ -257,7 +276,9 @@ export class LiveSession {
     const mute = this.ctx.createGain(); mute.gain.value = 0; mute.connect(this.ctx.destination);
     const onChunk = f => {
       if (this.stopped) return;
-      this.emit('level', Math.min(1, rms(f) * 6));
+      const lv = rms(f);
+      this.micChunks = (this.micChunks || 0) + 1; this.micPeak = Math.max(this.micPeak || 0, lv);
+      this.emit('level', Math.min(1, lv * 6));
       const d = down(f);
       if (!this.ready || !d.length || !this.ws || this.ws.readyState !== 1) return;
       this.sentSeconds += d.length / IN_RATE;
@@ -344,7 +365,7 @@ export class LiveSession {
 
   handle(m) {
     if (m.goAway) this.goAway = m.goAway;
-    if (m.interrupted) this.player && this.player.flush();
+    if (m.interrupted) this.interrupts = (this.interrupts || 0) + 1; // בתרגום לא קוטעים את הקול (כמו בדוגמה של Google)
     for (const b of m.audio) { try { this.player.play(pcm16Base64ToFloat(b)); } catch { /* ignore */ } }
     let row = null;
     if (m.inText) { row = this.rows.addInput(m.inText); this.lastActivity = Date.now(); }
@@ -422,11 +443,13 @@ export class LiveSession {
   closeAudio() {
     if (this.audioClosed) return;
     this.audioClosed = true;
-    const ctx = this.ctx, player = this.player;
-    if (!ctx) return;
+    const ctx = this.ctx, pctx = this.pctx, player = this.player;
+    const out = (player && player.ctx) || ctx;
     // נותנים לתרגום שכבר הגיע להסתיים, ואז סוגרים
-    const wait = player && player.playing ? Math.min(15000, (player.t - ctx.currentTime) * 1000 + 300) : 0;
-    setTimeout(() => { try { ctx.close(); } catch { /* ignore */ } }, wait);
+    const wait = player && out && player.playing ? Math.min(15000, (player.t - out.currentTime) * 1000 + 300) : 0;
+    const close = c => { try { c && c.state !== 'closed' && c.close(); } catch { /* ignore */ } };
+    if (ctx && ctx !== out) close(ctx);
+    setTimeout(() => { close(out); if (pctx && pctx !== out) close(pctx); if (ctx && ctx === out) close(ctx); }, wait);
   }
 
   cleanup() { this.releaseMic(); this.closeAudio(); }

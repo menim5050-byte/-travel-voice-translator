@@ -50,6 +50,29 @@ ok('rows: after a turn end, a new row', T.rows.length === 3);
 T.endTurn(); T.addOutput('Only output', 5000);
 ok('rows: translation without heard text still gets a row', T.rows.length === 4 && T.rows[3].tr === 'Only output');
 
+/* ---------- השמעה חלקה (מאגר נגד קטיעות) ---------- */
+{
+  const starts = [];
+  const ctx = { currentTime: 0, destination: {}, createGain: () => ({ gain: { value: 1 }, connect() {} }),
+    createBuffer: (c, len, rate) => { const d = new Float32Array(len); return { duration: len / rate, getChannelData: () => d }; },
+    createBufferSource: () => ({ connect() {}, start(t) { starts.push(t); }, stop() {} }) };
+  const P = new L.Player(ctx);
+  const chunk = () => new Float32Array(2400); // 100ms ב-24kHz
+  P.play(chunk()); P.play(chunk()); P.play(chunk());
+  ok('player: first piece waits 300ms (buffer), the next ones follow without gaps', Math.abs(starts[0] - 0.3) < 1e-9 && Math.abs(starts[1] - 0.4) < 1e-9 && Math.abs(starts[2] - 0.5) < 1e-9, starts.join(','));
+  ctx.currentTime = 0.45; P.play(chunk());
+  ok('player: a piece that arrives while playing is queued right after', Math.abs(starts[3] - 0.6) < 1e-9 && P.underruns === 0);
+  ctx.currentTime = 0.9; P.play(chunk()); // ההשמעה נגמרה ב-0.7 והחתיכה איחרה
+  ok('player: a late piece mid-speech = one underrun, buffer grows to 400ms', P.underruns === 1 && Math.abs(P.lead - 0.4) < 1e-9 && Math.abs(starts[4] - 1.3) < 1e-9, `${P.underruns} ${P.lead} ${starts[4]}`);
+  ctx.currentTime = 2.2; P.play(chunk()); // הפסקה של חצי שנייה בין משפטים (נגמר ב-1.4)
+  ok('player: a pause between sentences (0.8s) is not an underrun', P.underruns === 1 && Math.abs(P.lead - 0.4) < 1e-9, `${P.underruns} ${P.lead}`);
+  for (let i = 0; i < 10; i++) { ctx.currentTime = P.t + 0.2; P.play(chunk()); }
+  ok('player: buffer never grows above 700ms', P.lead <= 0.7 + 1e-9 && P.lead >= 0.7 - 1e-9, String(P.lead));
+  const u = P.underruns;
+  for (let i = 0; i < 6; i++) { ctx.currentTime = P.t + 11; P.play(chunk()); }
+  ok('player: after quiet stretches without underruns the buffer shrinks back to 300ms', Math.abs(P.lead - 0.3) < 1e-9 && P.underruns === u, String(P.lead));
+}
+
 /* ---------- מפתח זמני ---------- */
 let tokCalls = [];
 const tokFetch = status => async (url, init) => { tokCalls.push({ url, init, body: JSON.parse(init.body) }); return { ok: status === 200, status, text: async () => status === 200 ? JSON.stringify({ name: 'auth_tokens/abc' }) : JSON.stringify({ error: { message: 'nope' } }) }; };
@@ -70,9 +93,9 @@ for (const [st, kind] of [[403, 'auth'], [429, 'quota'], [400, 'config'], [500, 
 /* ---------- חיבור מלא עם שרת מדומה ---------- */
 const nodes = [];
 class FakeCtx {
-  constructor() { this.sampleRate = 48000; this.currentTime = 0; this.destination = {}; this.played = []; this.closed = false;
+  constructor(opts = {}) { this.opts = opts; this.sampleRate = opts.sampleRate || 48000; this.currentTime = 0; this.destination = {}; this.played = []; this.closed = false; this.state = 'running';
     this.audioWorklet = { addModule: async () => {} }; }
-  resume() {} close() { this.closed = true; }
+  resume() {} close() { this.closed = true; this.state = 'closed'; }
   createMediaStreamSource() { return { connect() {}, disconnect() {} }; }
   createGain() { return { gain: { value: 1 }, connect() {} }; }
   createBuffer(ch, len, rate) { const d = new Float32Array(len); return { duration: len / rate, getChannelData: () => d }; }
@@ -130,7 +153,11 @@ ok('mic: level meter moves', ev.level > 0.5);
 // תשובה: קול + תמלולים
 ws0.msg({ serverContent: { inputTranscription: { text: 'שלום' } } });
 ws0.msg({ serverContent: { modelTurn: { parts: [{ inlineData: { mimeType: 'audio/pcm;rate=24000', data: L.floatToPcm16Base64(new Float32Array(2400)) } }] }, outputTranscription: { text: 'Hello' } } });
-ok('reply: translated audio is played and rows update', sess.ctx.played.length === 1 && ev.rows === 2 && sess.rows.rows[0].src === 'שלום' && sess.rows.rows[0].tr === 'Hello');
+ok('playback has its own 24kHz player (no per-piece resampling)', sess.pctx && sess.pctx.opts && sess.pctx.opts.sampleRate === 24000 && sess.player.ctx === sess.pctx);
+ok('reply: translated audio is played and rows update', sess.pctx.played.length === 1 && ev.rows === 2 && sess.rows.rows[0].src === 'שלום' && sess.rows.rows[0].tr === 'Hello');
+ws0.msg({ serverContent: { interrupted: true } });
+ok('reply: "interrupted" does not cut the translation (as in Google\'s translate example)', sess.player.srcs.size === 1 && sess.interrupts === 1);
+ok('mic stats for the technical details', sess.micChunks >= 1 && sess.micPeak > 0.2);
 
 // נסגר באמצע
 ws0.end(1011, 'Internal error');

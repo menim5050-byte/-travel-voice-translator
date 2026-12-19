@@ -179,7 +179,9 @@ function paintDiag(session, extra) {
   const g = session.diag;
   const lines = [
     `model: ${g.model || '-'}`, `auth: ${g.auth || '-'}`, `target: ${session.target}`,
-    `audio: ${session.ctx ? Math.round(session.ctx.sampleRate) + 'Hz' : '-'} · ${g.capture || '-'} · sent ${Math.round(session.sentSeconds)}s`,
+    `audio: ${session.ctx ? Math.round(session.ctx.sampleRate) + 'Hz ' + session.ctx.state : '-'} · ${g.capture || '-'} · sent ${Math.round(session.sentSeconds)}s`,
+    `mic: chunks ${session.micChunks || 0} · peak ${(session.micPeak || 0).toFixed(3)}`,
+    session.player ? `play: ${session.pctx ? Math.round(session.pctx.sampleRate) + 'Hz' : 'shared'} · chunks ${session.player.chunks} · underruns ${session.player.underruns} · buffer ${Math.round(session.player.lead * 1000)}ms · interrupted ${session.interrupts || 0}` : '',
     ...g.attempts.map(a => 'try: ' + a),
     g.lastClose ? 'close: ' + g.lastClose : '',
     extra ? 'error: ' + extra : ''
