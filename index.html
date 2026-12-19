@@ -13,7 +13,7 @@
   <meta name="mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-title" content="מתורגמן" />
-  <link rel="stylesheet" href="css/styles.css?v=f1226fd336" />
+  <link rel="stylesheet" href="css/styles.css?v=f2c8eb4e6c" />
 </head>
 <body class="bg-slate-950 text-slate-100 min-h-screen flex flex-col">
 
@@ -278,6 +278,15 @@
 
     </section>
 
+    <!-- Live voice translation (experimental) entry -->
+    <section id="liveSection" class="f2f-hide bg-slate-900 border border-emerald-700/40 rounded-2xl p-4 flex items-center justify-between gap-3">
+      <div class="flex flex-col gap-0.5 min-w-0">
+        <h3 class="text-sm font-semibold text-emerald-200">⚡ תרגום קולי חי <span class="text-[11px] font-normal text-emerald-300/80">(ניסיוני)</span></h3>
+        <p class="text-xs text-slate-400">מדברים, ושומעים את התרגום תוך שנייה-שתיים, בקול דומה לקול של הדובר. דרך Gemini.</p>
+      </div>
+      <button id="liveOpenBtn" type="button" class="shrink-0 px-4 py-2.5 rounded-xl bg-emerald-700 hover:bg-emerald-600 text-white text-sm font-semibold shadow transition">⚡ נסה</button>
+    </section>
+
     <!-- Write & translate entry -->
     <section id="writeSection" class="f2f-hide bg-slate-900 border border-violet-700/40 rounded-2xl p-4 flex items-center justify-between gap-3">
       <div class="flex flex-col gap-0.5 min-w-0">
@@ -516,6 +525,40 @@
     </div>
   </div>
 
+  <div id="liveModal" role="dialog" aria-modal="true" aria-labelledby="liveTitle" class="hidden fixed inset-0 z-50 bg-slate-950 flex flex-col">
+    <div id="liveBody" class="max-w-3xl w-full mx-auto flex flex-col h-full min-h-0 overflow-y-auto overscroll-contain px-4 pt-[max(1rem,env(safe-area-inset-top))] pb-[max(0.75rem,env(safe-area-inset-bottom))] gap-3">
+      <div class="flex items-center justify-between gap-2">
+        <h2 id="liveTitle" class="font-bold text-base text-white">⚡ תרגום קולי חי <span class="text-xs font-normal text-emerald-300">(ניסיוני)</span></h2>
+        <button id="liveCloseBtn" type="button" aria-label="סגור" class="w-11 h-11 rounded-lg bg-slate-800 hover:bg-slate-700">✕</button>
+      </div>
+      <p id="liveKeyHint" class="hidden text-xs text-amber-200 bg-amber-950/60 border border-amber-800/60 rounded-xl px-3 py-2 leading-relaxed">לתרגום חי צריך מפתח Gemini (אותו מפתח של בדיקת התרגום). <button id="liveKeyBtn" type="button" class="underline font-semibold">פתח הגדרות</button></p>
+      <div class="grid grid-cols-2 gap-2">
+        <button id="liveMeBtn" type="button" aria-pressed="false" class="flex flex-col items-center gap-0.5 py-3.5 px-2 rounded-xl bg-emerald-700 hover:bg-emerald-600 text-white shadow-md transition">
+          <span data-role="label" class="font-semibold text-base">🎙️ אני מדבר</span>
+          <span class="text-[11px] text-white/80">בעברית · הטלפון אומר באנגלית</span>
+        </button>
+        <button id="liveThemBtn" type="button" aria-pressed="false" class="flex flex-col items-center gap-0.5 py-3.5 px-2 rounded-xl bg-sky-700 hover:bg-sky-600 text-white shadow-md transition">
+          <span data-role="label" class="font-semibold text-base">🎙️ הצד השני מדבר</span>
+          <span class="text-[11px] text-white/80">בכל שפה · הטלפון אומר בעברית</span>
+        </button>
+      </div>
+      <div class="flex items-center gap-3">
+        <div class="flex-1 h-2 rounded-full bg-slate-800 overflow-hidden" aria-hidden="true"><div id="liveMeterBar" class="h-full w-0 bg-emerald-500"></div></div>
+        <div id="liveTimer" dir="ltr" class="min-w-[3.5rem] text-center font-mono text-lg text-emerald-300">0:00</div>
+      </div>
+      <p id="liveStatus" class="text-sm min-h-[1.25rem] text-slate-300" aria-live="polite"></p>
+      <div id="liveRows" class="flex-1 min-h-[8rem] overflow-y-auto overscroll-contain flex flex-col gap-2 bg-slate-900/60 border border-slate-800 rounded-2xl p-3">
+        <p id="liveEmpty" class="text-xs text-slate-400 text-center py-6 leading-relaxed">לוחצים על מי שמדבר, ומדברים רגיל.<br />התרגום נשמע תוך כדי, ומופיע כאן גם בכתב.<br />לחיצה נוספת עוצרת.</p>
+      </div>
+      <div class="flex items-center gap-2 flex-wrap">
+        <button id="liveCopyBtn" type="button" class="px-3 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-sm">העתק</button>
+        <button id="liveClearBtn" type="button" class="px-3 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-sm">נקה</button>
+      </div>
+      <details class="text-[11px] text-slate-400"><summary class="cursor-pointer py-1">פרטים טכניים</summary><pre id="liveDiagText" dir="ltr" class="whitespace-pre-wrap break-words text-left font-mono mt-1"></pre></details>
+      <p class="text-[11px] text-slate-400 leading-relaxed">ניסיוני: הקול נשלח ל-Google ומתורגם שם, ודורש אינטרנט. בשכבה החינמית, Google רשאית להשתמש בתוכן לשיפור השירותים שלה. אין כאן בדיקת ✓ אימות: מחיר, כתובת או תרופה כדאי לבדוק גם במסך הרגיל.</p>
+    </div>
+  </div>
+
   <dialog id="settings" class="bg-slate-900 text-slate-100 rounded-2xl border border-slate-700 p-0 w-[min(92vw,26rem)] backdrop:bg-black/60">
     <div class="p-4 flex flex-col gap-3 text-sm">
       <div class="flex items-center justify-between">
@@ -675,20 +718,22 @@
   <!-- כתובת עם גרסה לכל קובץ, כדי שהדפדפן לעולם לא יערבב קובץ ישן עם חדש. נכתב אוטומטית ע"י tools/stamp-sw.py -->
   <script type="importmap">
   { "imports": {
-    "./js/app.js": "./js/app.js?v=f1226fd336",
-    "./js/languages.js": "./js/languages.js?v=f1226fd336",
-    "./js/phrasebook.js": "./js/phrasebook.js?v=f1226fd336",
-    "./js/translate.js": "./js/translate.js?v=f1226fd336",
-    "./js/speech.js": "./js/speech.js?v=f1226fd336",
-    "./js/recorder.js": "./js/recorder.js?v=f1226fd336",
-    "./js/transcribe.js": "./js/transcribe.js?v=f1226fd336",
-    "./js/vision.js": "./js/vision.js?v=f1226fd336",
-    "./js/currency.js": "./js/currency.js?v=f1226fd336",
-    "./js/numcheck.js": "./js/numcheck.js?v=f1226fd336",
-    "./js/gemini.js": "./js/gemini.js?v=f1226fd336",
-    "./js/ui-strings.js": "./js/ui-strings.js?v=f1226fd336"
+    "./js/app.js": "./js/app.js?v=f2c8eb4e6c",
+    "./js/languages.js": "./js/languages.js?v=f2c8eb4e6c",
+    "./js/phrasebook.js": "./js/phrasebook.js?v=f2c8eb4e6c",
+    "./js/translate.js": "./js/translate.js?v=f2c8eb4e6c",
+    "./js/speech.js": "./js/speech.js?v=f2c8eb4e6c",
+    "./js/recorder.js": "./js/recorder.js?v=f2c8eb4e6c",
+    "./js/transcribe.js": "./js/transcribe.js?v=f2c8eb4e6c",
+    "./js/vision.js": "./js/vision.js?v=f2c8eb4e6c",
+    "./js/currency.js": "./js/currency.js?v=f2c8eb4e6c",
+    "./js/numcheck.js": "./js/numcheck.js?v=f2c8eb4e6c",
+    "./js/gemini.js": "./js/gemini.js?v=f2c8eb4e6c",
+    "./js/live.js": "./js/live.js?v=f2c8eb4e6c",
+    "./js/live-ui.js": "./js/live-ui.js?v=f2c8eb4e6c",
+    "./js/ui-strings.js": "./js/ui-strings.js?v=f2c8eb4e6c"
   } }
   </script>
-  <script type="module" src="js/app.js?v=f1226fd336"></script>
+  <script type="module" src="js/app.js?v=f2c8eb4e6c"></script>
 </body>
 </html>

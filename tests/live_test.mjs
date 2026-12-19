@@ -1,0 +1,230 @@
+// בדיקות יחידה ל-js/live.js (תרגום קולי חי). הרצה: node tests/live_test.mjs
+// השרת של Google, המיקרופון והקול מדומים: הבדיקות אומרות שהאפליקציה מדברת בפרוטוקול הנכון ומטפלת בתקלות,
+// ולא אומרות דבר על איכות התרגום האמיתי של Gemini.
+globalThis.localStorage = { _m: {}, getItem(k) { return this._m[k] ?? null; }, setItem(k, v) { this._m[k] = String(v); }, removeItem(k) { delete this._m[k]; } };
+let pass = 0, fail = 0;
+const ok = (name, cond, extra = '') => { cond ? pass++ : fail++; console.log(`${cond ? 'PASS' : 'FAIL'} ${name} ${cond ? '' : extra}`); };
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const L = await import('../js/live.js');
+
+/* ---------- חלקים טהורים ---------- */
+const s = L.buildSetup('gemini-4-live-translate', 'en');
+ok('setup: model with models/ prefix', s.setup.model === 'models/gemini-4-live-translate');
+ok('setup: translationConfig inside generationConfig (as the official SDK sends it)', s.setup.generationConfig.translationConfig.targetLanguageCode === 'en' && s.setup.generationConfig.translationConfig.echoTargetLanguage === false);
+ok('setup: audio out, both transcriptions on, no system instruction', JSON.stringify(s.setup.generationConfig.responseModalities) === '["AUDIO"]' && s.setup.inputAudioTranscription && s.setup.outputAudioTranscription && !s.setup.systemInstruction);
+
+const chunked = (rate, chunkLen, chunks, val = 0.5) => { const d = L.makeDownsampler(rate); let n = 0, last; for (let i = 0; i < chunks; i++) { last = d(new Float32Array(chunkLen).fill(val)); n += last.length; } return { n, last }; };
+ok('downsample 48k->16k: one second gives 16000 samples, across odd chunk sizes', chunked(48000, 4800, 10).n === 16000 && chunked(48000, 128, 375).n === 16000, String(chunked(48000, 128, 375).n));
+const r441 = chunked(44100, 4410, 10).n;
+ok('downsample 44.1k->16k: one second gives ~16000 samples', Math.abs(r441 - 16000) <= 1, String(r441));
+ok('downsample 16k: passes through', chunked(16000, 1600, 10).n === 16000);
+ok('downsample 8k (rare): still 16000 per second', Math.abs(chunked(8000, 800, 10).n - 16000) <= 1);
+ok('downsample keeps the level (average, not sum)', Math.abs(chunked(48000, 4800, 1).last[5] - 0.5) < 1e-6);
+
+const f = Float32Array.from([0, 0.5, -0.5, 1, -1, 2, -2]);
+const back = L.pcm16Base64ToFloat(L.floatToPcm16Base64(f));
+ok('PCM16 round trip (with clipping above 1)', back.length === 7 && Math.abs(back[1] - 0.5) < 1e-3 && Math.abs(back[2] + 0.5) < 1e-3 && back[5] > 0.99 && back[6] === -1, Array.from(back).join(','));
+ok('PCM16 is little-endian: 0x7fff at max', atob(L.floatToPcm16Base64(Float32Array.from([1]))).split('').map(c => c.charCodeAt(0)).join(',') === '255,127');
+
+const m = L.parseServerMessage({ serverContent: { modelTurn: { parts: [{ inlineData: { mimeType: 'audio/pcm;rate=24000', data: 'AAA=' } }] }, inputTranscription: { text: 'שלום' }, outputTranscription: { text: 'Hello', finished: true }, turnComplete: true } });
+ok('server message: audio + both transcripts + turn end in one message', m.audio.length === 1 && m.inText === 'שלום' && m.outText === 'Hello' && m.outDone && m.turnComplete);
+ok('server message: setupComplete / goAway / junk', L.parseServerMessage({ setupComplete: {} }).setupComplete && L.parseServerMessage({ goAway: { timeLeft: '10s' } }).goAway && !L.parseServerMessage(null).setupComplete);
+
+ok('close: bad key -> auth', L.classifyClose(1007, 'API key not valid. Please pass a valid API key.') === 'auth');
+ok('close: model not found -> model', L.classifyClose(1008, 'models/gemini-4-live-translate is not found for API version v1beta, or is not supported for bidiGenerateContent.') === 'model');
+ok('close: quota -> quota', L.classifyClose(1011, 'You exceeded your current quota') === 'quota' && L.classifyClose(1013, '') === 'quota');
+ok('close: "Deadline exceeded" / session duration is not a quota', L.classifyClose(1011, 'Deadline exceeded') !== 'quota' && L.classifyClose(1000, 'Maximum session duration exceeded') !== 'quota');
+ok('close: region -> region', L.classifyClose(1007, 'User location is not supported for the API use.') === 'region');
+ok('close: invalid argument -> config', L.classifyClose(1007, 'Request contains an invalid argument.') === 'config');
+ok('close: no reason -> other, 1008 alone -> auth', L.classifyClose(1006, '') === 'other' && L.classifyClose(1008, '') === 'auth');
+
+const T = new L.TranscriptRows(1500);
+T.addInput('שלום ', 0); T.addInput('מה שלומך', 100); T.addOutput('Hello, ', 900); T.addOutput('how are you', 1000);
+ok('rows: pieces join into one row', T.rows.length === 1 && T.rows[0].src === 'שלום מה שלומך' && T.rows[0].tr === 'Hello, how are you');
+T.addInput('עוד', 1800);
+ok('rows: talk soon after the translation continues the same row', T.rows.length === 1);
+T.addInput('משפט חדש', 4000);
+ok('rows: talk 1.5s+ after the last translation opens a new row', T.rows.length === 2 && T.rows[1].src === 'משפט חדש');
+T.endTurn(); T.addInput('אחרי סוף תור', 4100);
+ok('rows: after a turn end, a new row', T.rows.length === 3);
+T.endTurn(); T.addOutput('Only output', 5000);
+ok('rows: translation without heard text still gets a row', T.rows.length === 4 && T.rows[3].tr === 'Only output');
+
+/* ---------- מפתח זמני ---------- */
+let tokCalls = [];
+const tokFetch = status => async (url, init) => { tokCalls.push({ url, init, body: JSON.parse(init.body) }); return { ok: status === 200, status, text: async () => status === 200 ? JSON.stringify({ name: 'auth_tokens/abc' }) : JSON.stringify({ error: { message: 'nope' } }) }; };
+const name = await L.createLiveToken('AQ.key', s, { fetchImpl: tokFetch(200) });
+const tc = tokCalls[0];
+ok('token: POST /v1beta/auth_tokens, key in header (not in the URL)', name === 'auth_tokens/abc' && tc.url.endsWith('/v1beta/auth_tokens') && tc.init.headers['x-goog-api-key'] === 'AQ.key' && !tc.url.includes('AQ.key'));
+ok('token: one use, carries the translation setup, no phone-clock times (Google defaults)', tc.body.uses === 1 && !('expireTime' in tc.body) && !('newSessionExpireTime' in tc.body) && tc.body.bidiGenerateContentSetup.generationConfig.translationConfig.targetLanguageCode === 'en');
+for (const [st, kind] of [[403, 'auth'], [429, 'quota'], [400, 'config'], [500, 'other']]) {
+  let e = null; try { await L.createLiveToken('k', s, { fetchImpl: tokFetch(st) }); } catch (x) { e = x; }
+  ok(`token: HTTP ${st} -> ${kind}`, e && e.kind === kind && /nope/.test(e.detail), e && e.kind);
+}
+{ // Google מחזירה 400 גם למפתח לא תקין (כמו ב-js/gemini.js): זו בעיית מפתח, לא תקלה באפליקציה
+  const f400 = async () => ({ ok: false, status: 400, text: async () => JSON.stringify({ error: { message: 'API key not valid. Please pass a valid API key.', status: 'INVALID_ARGUMENT' } }) });
+  let e = null; try { await L.createLiveToken('k', s, { fetchImpl: f400 }); } catch (x) { e = x; }
+  ok('token: HTTP 400 "API key not valid" -> auth (not "app problem")', e && e.kind === 'auth', e && e.kind);
+}
+
+/* ---------- חיבור מלא עם שרת מדומה ---------- */
+const nodes = [];
+class FakeCtx {
+  constructor() { this.sampleRate = 48000; this.currentTime = 0; this.destination = {}; this.played = []; this.closed = false;
+    this.audioWorklet = { addModule: async () => {} }; }
+  resume() {} close() { this.closed = true; }
+  createMediaStreamSource() { return { connect() {}, disconnect() {} }; }
+  createGain() { return { gain: { value: 1 }, connect() {} }; }
+  createBuffer(ch, len, rate) { const d = new Float32Array(len); return { duration: len / rate, getChannelData: () => d }; }
+  createBufferSource() { const ctx = this; return { connect() {}, start(t) { ctx.played.push(t); }, stop() {} }; }
+}
+globalThis.AudioContext = FakeCtx;
+globalThis.AudioWorkletNode = class { constructor() { this.port = { onmessage: null }; nodes.push(this); } connect() {} disconnect() {} };
+let micStopped = 0, micDenied = false;
+Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { onLine: true, mediaDevices: { getUserMedia: async () => { if (micDenied) throw Object.assign(new Error('denied'), { name: 'NotAllowedError' }); return { getTracks: () => [{ stop() { micStopped++; } }] }; } } } });
+
+// השרת המדומה: plan(url, setup) מחליט מה קורה לכל חיבור
+let sockets = [], plan = () => 'ok';
+class FakeWS {
+  constructor(url) { this.url = url; this.readyState = 0; this.sent = []; sockets.push(this); setTimeout(() => { this.readyState = 1; this.onopen && this.onopen(); }, 1); }
+  send(x) { const d = JSON.parse(x); this.sent.push(d); if (d.setup) this.reply(plan(this.url, d.setup)); }
+  reply(action) {
+    setTimeout(() => {
+      if (action === 'ok') this.msg({ setupComplete: {} });
+      else if (action === 'hang') { /* לא עונה */ }
+      else this.end(action.code, action.reason);
+    }, 2);
+  }
+  msg(d) { this.onmessage && this.onmessage({ data: new TextEncoder().encode(JSON.stringify(d)).buffer }); }
+  end(code, reason = '') { if (this.readyState === 3) return; this.readyState = 3; this.onclose && this.onclose({ code, reason }); }
+  close(code = 1005) { this.end(code, ''); }
+}
+const fetchToken = async (url, init) => ({ ok: true, status: 200, text: async () => JSON.stringify({ name: 'auth_tokens/t1' }) });
+
+async function run(opts = {}) {
+  const ev = { status: [], rows: 0, error: null, end: null, level: 0 };
+  const sess = new L.LiveSession({ key: 'AQ.secret+/=', target: opts.target || 'en', WebSocketImpl: FakeWS, fetchImpl: opts.fetchImpl || fetchToken,
+    on: { status: (k, t) => ev.status.push(k), row: () => ev.rows++, error: (k, d) => { ev.error = { k, d }; }, end: (msg, d) => { ev.end = { msg, d }; }, level: v => { ev.level = Math.max(ev.level, v); } } });
+  const p = sess.start();
+  if (opts.stopEarly) { await sleep(opts.stopEarly); sess.stop(); }
+  await p;
+  return { sess, ev };
+}
+
+localStorage.removeItem('tvt_live_auth');
+sockets = []; plan = () => 'ok';
+let { sess, ev } = await run();
+const ws0 = sockets[0];
+ok('connect: direct with the key (encoded) on BidiGenerateContent, v1beta', sockets.length === 1 && /GenerativeService\.BidiGenerateContent\?key=AQ\.secret%2B%2F%3D$/.test(ws0.url) && ws0.url.includes('.v1beta.'), ws0.url);
+ok('connect: setup is the first message, gemini-4 model, target en', ws0.sent[0].setup && ws0.sent[0].setup.model === 'models/gemini-4-live-translate' && ws0.sent[0].setup.generationConfig.translationConfig.targetLanguageCode === 'en');
+ok('connect: status goes mic -> connecting -> live', ev.status.join(',') === 'mic,connecting,live', ev.status.join(','));
+ok('connect: diag says model + auth', sess.diag.model === 'gemini-4-live-translate' && sess.diag.auth === 'key' && sess.diag.capture === 'worklet');
+
+// מיקרופון: 100ms ב-48kHz -> 1600 דגימות ב-16kHz, ב-base64
+const node = nodes[nodes.length - 1];
+node.port.onmessage({ data: new Float32Array(4800).fill(0.25) });
+const audioMsg = ws0.sent[1];
+ok('mic: 100ms is sent as one 16kHz PCM chunk', audioMsg && audioMsg.realtimeInput.audio.mimeType === 'audio/pcm;rate=16000' && atob(audioMsg.realtimeInput.audio.data).length === 3200, JSON.stringify(audioMsg || {}).slice(0, 120));
+ok('mic: level meter moves', ev.level > 0.5);
+
+// תשובה: קול + תמלולים
+ws0.msg({ serverContent: { inputTranscription: { text: 'שלום' } } });
+ws0.msg({ serverContent: { modelTurn: { parts: [{ inlineData: { mimeType: 'audio/pcm;rate=24000', data: L.floatToPcm16Base64(new Float32Array(2400)) } }] }, outputTranscription: { text: 'Hello' } } });
+ok('reply: translated audio is played and rows update', sess.ctx.played.length === 1 && ev.rows === 2 && sess.rows.rows[0].src === 'שלום' && sess.rows.rows[0].tr === 'Hello');
+
+// נסגר באמצע
+ws0.end(1011, 'Internal error');
+await sleep(5);
+ok('mid-session drop: one clear end message, mic released', ev.end && /נותק/.test(ev.end.msg) && sess.stopped && micStopped >= 1, JSON.stringify(ev.end));
+
+// goAway ואז סגירה
+sockets = []; ({ sess, ev } = await run());
+sockets[0].msg({ goAway: { timeLeft: '5s' } }); sockets[0].end(1000, '');
+await sleep(5);
+ok('goAway then close: says the time limit was reached', ev.end && /הזמן המותר/.test(ev.end.msg));
+
+// מפתח נדחה בחיבור ישיר -> מפתח זמני
+localStorage.removeItem('tvt_live_auth');
+sockets = []; plan = url => url.includes('?key=') ? { code: 1007, reason: 'API key not valid. Please pass a valid API key.' } : 'ok';
+let tokenReqs = 0;
+({ sess, ev } = await run({ fetchImpl: async (u, i) => { tokenReqs++; return fetchToken(u, i); } }));
+ok('auth fallback: key refused -> ephemeral token on BidiGenerateContentConstrained', sockets.length === 2 && /BidiGenerateContentConstrained\?access_token=auth_tokens%2Ft1$/.test(sockets[1].url) && tokenReqs === 1 && !ev.error && sess.diag.auth === 'token', sockets.map(x => x.url).join(' | '));
+ok('auth fallback: the working way is remembered', localStorage.getItem('tvt_live_auth') === 'token');
+sess.stop();
+sockets = []; ({ sess, ev } = await run());
+ok('next time: goes straight to the token way', sockets.length === 1 && sockets[0].url.includes('Constrained'));
+sess.stop();
+
+// המודל החדש לא זמין -> המודל הקודם
+localStorage.removeItem('tvt_live_auth');
+sockets = []; plan = (url, setup) => setup.model.includes('gemini-4') ? { code: 1008, reason: 'models/gemini-4-live-translate is not found for API version v1beta' } : 'ok';
+({ sess, ev } = await run());
+ok('model fallback: gemini-4 missing -> gemini-3.5 preview', !ev.error && sess.diag.model === 'gemini-3.5-live-translate-preview' && sockets.length === 2, sess.diag.attempts.join(' | '));
+sess.stop();
+
+// מכסה: עוצרים מיד, בלי ניסיונות נוספים
+sockets = []; plan = () => ({ code: 1011, reason: 'You exceeded your current quota, please check your plan and billing details.' });
+({ sess, ev } = await run());
+ok('quota: one try, clear error, mic released', sockets.length === 1 && ev.error && ev.error.k === 'quota' && sess.stopped);
+
+// שני הכיוונים נכשלים במפתח
+localStorage.removeItem('tvt_live_auth');
+sockets = []; plan = () => ({ code: 1007, reason: 'API key not valid.' });
+({ sess, ev } = await run({ fetchImpl: async () => ({ ok: false, status: 403, text: async () => JSON.stringify({ error: { message: 'API key not valid.' } }) }) }));
+ok('bad key both ways: auth error with details', ev.error && ev.error.k === 'auth' && /auth_tokens 403/.test(ev.error.d) && sockets.length === 1, JSON.stringify(ev.error));
+
+// מפתח לא תקין, ו-auth_tokens מחזיר 400 (כמו ש-Google עושה): הודעת מפתח, לא "תקלה באפליקציה"
+localStorage.removeItem('tvt_live_auth');
+sockets = []; plan = () => ({ code: 1007, reason: 'API key not valid. Please pass a valid API key.' });
+({ sess, ev } = await run({ fetchImpl: async () => ({ ok: false, status: 400, text: async () => JSON.stringify({ error: { message: 'API key not valid. Please pass a valid API key.' } }) }) }));
+ok('bad key with HTTP 400 on the token way: auth message', ev.error && ev.error.k === 'auth', JSON.stringify(ev.error));
+// הדרך השמורה היא מפתח זמני, ו-auth_tokens מחזיר 400 אחר: עדיין מנסים גם את המפתח הרגיל
+localStorage.setItem('tvt_live_auth', 'token');
+sockets = []; plan = () => 'ok';
+({ sess, ev } = await run({ fetchImpl: async () => ({ ok: false, status: 400, text: async () => JSON.stringify({ error: { message: 'Invalid JSON payload received.' } }) }) }));
+ok('token way returns 400 -> falls back to the direct key', !ev.error && sess.diag.auth === 'key' && sockets.length === 1 && sockets[0].url.includes('?key='), JSON.stringify(ev.error) + sess.diag.attempts.join(' | '));
+sess.stop();
+
+// עצירה רכה: המיקרופון נסגר מיד, החיבור מחכה לסוף התרגום
+localStorage.removeItem('tvt_live_auth');
+sockets = []; plan = () => 'ok';
+({ sess, ev } = await run());
+{
+  const w = sockets[0], before = micStopped;
+  w.msg({ serverContent: { inputTranscription: { text: 'משפט אחרון' } } });
+  sess.stop({ drain: true });
+  ok('soft stop: mic released at once, stream-end sent, socket still open', micStopped > before && w.sent.some(m => m.realtimeInput && m.realtimeInput.audioStreamEnd === true) && w.readyState === 1 && sess.draining);
+  const n = w.sent.length; nodes[nodes.length - 1].port.onmessage && nodes[nodes.length - 1].port.onmessage({ data: new Float32Array(4800) });
+  ok('soft stop: no more mic audio is sent', w.sent.length === n);
+  w.msg({ serverContent: { outputTranscription: { text: 'Last sentence' }, turnComplete: true } });
+  ok('soft stop: the late translation still arrives', sess.rows.rows[0].tr === 'Last sentence');
+  await sleep(1300);
+  ok('soft stop: closes soon after the turn ends, no error/end message', w.readyState === 3 && !sess.draining && !ev.error && !ev.end);
+}
+sockets = []; ({ sess, ev } = await run());
+{ const w = sockets[0]; const t0 = Date.now(); sess.stop({ drain: true }); while (w.readyState !== 3 && Date.now() - t0 < 6000) await sleep(50);
+  ok('soft stop with no reply: closes by itself within ~1.5-4s', w.readyState === 3 && Date.now() - t0 < 4500, String(Date.now() - t0)); }
+sockets = []; ({ sess, ev } = await run());
+{ const w = sockets[0]; sess.stop({ drain: true }); w.end(1011, 'Internal error'); await sleep(5);
+  ok('drop during soft stop: quiet (no "disconnected" message)', !ev.end && !ev.error && !sess.draining); }
+
+// אין מיקרופון
+micDenied = true; sockets = []; plan = () => 'ok';
+({ sess, ev } = await run());
+ok('mic denied: mic error, nothing sent to Google', ev.error && ev.error.k === 'mic' && sockets.length === 0);
+micDenied = false;
+
+// בלי מפתח / בלי אינטרנט
+{ const e = {}; const x = new L.LiveSession({ key: '', target: 'en', WebSocketImpl: FakeWS, on: { error: k => { e.k = k; } } }); await x.start(); ok('no key: nokey error before the mic', e.k === 'nokey'); }
+navigator.onLine = false;
+{ const e = {}; const x = new L.LiveSession({ key: 'k', target: 'en', WebSocketImpl: FakeWS, on: { error: k => { e.k = k; } } }); await x.start(); ok('offline: offline error', e.k === 'offline'); }
+navigator.onLine = true;
+
+// עצירה בזמן התחברות: בלי הודעת שגיאה, בלי ניסיונות נוספים
+sockets = []; plan = () => 'hang';
+({ sess, ev } = await run({ stopEarly: 3 }));
+await sleep(10);
+ok('stop while connecting: quiet, no retries, mic released', !ev.error && sess.stopped && sockets.length <= 1 && sockets.every(x => x.readyState === 3));
+
+console.log(`\n${pass} passed, ${fail} failed`);
+process.exit(fail ? 1 : 0);

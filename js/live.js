@@ -1,0 +1,435 @@
+// תרגום קולי חי (ניסיוני): דיבור נכנס, דיבור מתורגם יוצא, דרך Gemini Live Translate של Google.
+// המיקרופון נשלח בזרם (PCM 16kHz), והתרגום חוזר כקול (PCM 24kHz) וכטקסט של שני הצדדים.
+// כל חיבור מתרגם לשפת יעד אחת. שפת הדובר מזוהה לבד. מפתח ה-Gemini נשמר רק בטלפון (כמו היום).
+// מקורות: הדוגמאות הרשמיות של Google (github.com/google-gemini/gemini-live-api-examples, 17.12.2026)
+// וה-SDK הרשמי google-genai 3.12.0 (מבנה הודעת ההגדרה ובקשת המפתח הזמני).
+import { GEMINI_BASE } from './gemini.js';
+
+// הראשון הוא המודל החדש (2.12.2026). השני הוא הקודם, למקרה שהחדש לא זמין בחשבון.
+export const LIVE_MODELS = ['gemini-4-live-translate', 'gemini-3.5-live-translate-preview'];
+const WS_BASE = 'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.';
+const IN_RATE = 16000, OUT_RATE = 24000;
+const AUTH_KEY = 'tvt_live_auth'; // איזו דרך התחברות הצליחה בפעם האחרונה: 'key' או 'token'
+const SETUP_TIMEOUT_MS = 12000;
+
+/* ---------- חלקים טהורים (נבדקים בבדיקות יחידה) ---------- */
+
+/** הודעת ההגדרה הראשונה בחיבור. */
+export function buildSetup(model, target) {
+  return {
+    setup: {
+      model: `models/${model}`,
+      generationConfig: {
+        responseModalities: ['AUDIO'],
+        // echoTargetLanguage=false: דיבור שכבר בשפת היעד (למשל התרגום עצמו שנקלט שוב במיקרופון) לא מוקרא שוב
+        translationConfig: { targetLanguageCode: target, echoTargetLanguage: false }
+      },
+      inputAudioTranscription: {},
+      outputAudioTranscription: {}
+    }
+  };
+}
+
+/** מוריד קצב דגימה ל-16kHz בזרם (ממוצע לכל חלון, שומר מצב בין חלקים). */
+export function makeDownsampler(inRate, outRate = IN_RATE) {
+  const step = inRate / outRate;
+  let absIn = 0, nextEdge = step, acc = 0, cnt = 0, last = 0;
+  return x => {
+    const out = [];
+    for (let i = 0; i < x.length; i++) {
+      acc += x[i]; cnt++; last = x[i];
+      while (absIn + i + 1 >= nextEdge) {
+        out.push(cnt ? acc / cnt : last);
+        acc = 0; cnt = 0; nextEdge += step;
+      }
+    }
+    absIn += x.length;
+    return Float32Array.from(out);
+  };
+}
+
+function bytesToBase64(bytes) {
+  let s = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+  return btoa(s);
+}
+/** Float32 (-1..1) ל-PCM 16 ביט little-endian ב-base64. */
+export function floatToPcm16Base64(f) {
+  const buf = new ArrayBuffer(f.length * 2), v = new DataView(buf);
+  for (let i = 0; i < f.length; i++) {
+    const s = Math.max(-1, Math.min(1, f[i]));
+    v.setInt16(i * 2, s < 0 ? s * 0x8000 : s * 0x7fff, true);
+  }
+  return bytesToBase64(new Uint8Array(buf));
+}
+/** PCM 16 ביט little-endian ב-base64 ל-Float32. */
+export function pcm16Base64ToFloat(b64) {
+  const bin = atob(b64), n = bin.length >> 1, out = new Float32Array(n);
+  for (let i = 0; i < n; i++) {
+    let s = bin.charCodeAt(2 * i) | (bin.charCodeAt(2 * i + 1) << 8);
+    if (s >= 0x8000) s -= 0x10000;
+    out[i] = s / 0x8000;
+  }
+  return out;
+}
+export function rms(f) { let s = 0; for (let i = 0; i < f.length; i++) s += f[i] * f[i]; return f.length ? Math.sqrt(s / f.length) : 0; }
+
+/** מפרק הודעה מהשרת. הודעה אחת יכולה להכיל גם קול וגם תמלול. */
+export function parseServerMessage(d) {
+  const r = { setupComplete: false, audio: [], inText: '', outText: '', outDone: false, turnComplete: false, interrupted: false, goAway: null };
+  if (!d || typeof d !== 'object') return r;
+  if (d.setupComplete) r.setupComplete = true;
+  if (d.goAway) r.goAway = d.goAway;
+  const sc = d.serverContent;
+  if (sc) {
+    const parts = (sc.modelTurn && sc.modelTurn.parts) || [];
+    for (const p of parts) if (p.inlineData && p.inlineData.data && /audio/i.test(p.inlineData.mimeType || 'audio')) r.audio.push(p.inlineData.data);
+    if (sc.inputTranscription && sc.inputTranscription.text) r.inText = sc.inputTranscription.text;
+    if (sc.outputTranscription) { r.outText = sc.outputTranscription.text || ''; r.outDone = !!sc.outputTranscription.finished; }
+    if (sc.turnComplete) r.turnComplete = true;
+    if (sc.interrupted) r.interrupted = true;
+  }
+  return r;
+}
+
+/** סוג התקלה לפי קוד וסיבת הסגירה ש-Google מחזירה. */
+export function classifyClose(code, reason) {
+  const t = String(reason || '');
+  if (/quota|RESOURCE_EXHAUSTED|rate.?limit|too many requests/i.test(t) || code === 1013) return 'quota';
+  if (/location|region|country/i.test(t)) return 'region';
+  if (/api.?key|permission|PERMISSION_DENIED|UNAUTHENTICATED|unauthori[sz]ed|access.?token|credential|forbidden/i.test(t)) return 'auth';
+  if (/not found|NOT_FOUND|not supported|unsupported|is not available|does not exist|unknown model/i.test(t)) return 'model';
+  if (/invalid|INVALID_ARGUMENT|unknown name|cannot find field|payload/i.test(t)) return 'config';
+  if (code === 1008) return 'auth';
+  return 'other';
+}
+
+export const LIVE_ERRORS = {
+  nokey: 'לתרגום חי צריך מפתח Gemini. הדבק אותו בהגדרות (אותו מפתח של בדיקת התרגום).',
+  offline: 'אין אינטרנט. תרגום חי עובד רק עם חיבור.',
+  mic: 'אין גישה למיקרופון. אשר גישה למיקרופון לאתר בדפדפן ונסה שוב.',
+  audio: 'הדפדפן לא תומך בהשמעה ובהקלטה הנדרשות. נסה בדפדפן Chrome או Brave מעודכן.',
+  auth: 'Google לא קיבלה את מפתח ה-Gemini לתרגום חי. בדוק את המפתח בהגדרות (שמור ובדוק).',
+  model: 'מודל התרגום החי לא זמין כרגע לחשבון ה-Gemini שלך.',
+  quota: 'המכסה של Gemini לתרגום חי נגמרה כרגע. נסה שוב מאוחר יותר.',
+  region: 'Google לא מאפשרת את השירות הזה במדינה שבה אתה נמצא.',
+  config: 'Google דחתה את הגדרות החיבור. זו תקלה באפליקציה, לא אצלך. שלח למפתח את הפרטים הטכניים.',
+  timeout: 'Gemini לא ענה תוך 12 שניות. בדוק את האינטרנט ונסה שוב.',
+  other: 'החיבור לתרגום החי נכשל. נסה שוב בעוד רגע.'
+};
+
+/**
+ * מרכיב שורות משיחה מתמלולים שמגיעים בחתיכות: כל שורה = מה שנאמר + התרגום שלו.
+ * שורה חדשה מתחילה כשמגיע דיבור חדש אחרי שהתרגום הקודם הסתיים (סוף תור, או 1.5 שניות בלי תרגום חדש).
+ */
+export class TranscriptRows {
+  constructor(gapMs = 1500) { this.rows = []; this.gapMs = gapMs; this.closed = true; this.lastOutAt = 0; }
+  current() { return this.rows[this.rows.length - 1]; }
+  _open(now) { this.rows.push({ src: '', tr: '', at: now }); this.closed = false; }
+  addInput(text, now = Date.now()) {
+    if (!text) return null;
+    const cur = this.current();
+    if (this.closed || !cur || (cur.tr && now - this.lastOutAt > this.gapMs)) this._open(now);
+    this.current().src += text;
+    return this.current();
+  }
+  addOutput(text, now = Date.now()) {
+    if (!text) return null;
+    if (this.closed || !this.current()) this._open(now);
+    this.current().tr += text;
+    this.lastOutAt = now;
+    return this.current();
+  }
+  endTurn() { this.closed = true; }
+}
+
+/* ---------- קול: הקלטה והשמעה ---------- */
+
+// המעבד שרץ על המיקרופון: אוסף כ-100ms ושולח לחוט הראשי. נטען מ-Blob, בלי קובץ נוסף.
+const CAPTURE_WORKLET = `
+class TvtLiveCapture extends AudioWorkletProcessor {
+  constructor() { super(); this.size = Math.round(sampleRate * 0.1); this.buf = new Float32Array(this.size); this.n = 0; }
+  process(inputs) {
+    const ch = inputs[0] && inputs[0][0];
+    if (ch) for (let i = 0; i < ch.length; i++) { this.buf[this.n++] = ch[i]; if (this.n === this.size) { this.port.postMessage(this.buf.slice(0)); this.n = 0; } }
+    return true;
+  }
+}
+registerProcessor('tvt-live-capture', TvtLiveCapture);`;
+
+class Player {
+  constructor(ctx) {
+    this.ctx = ctx; this.t = 0; this.srcs = new Set();
+    this.gain = ctx.createGain(); this.gain.connect(ctx.destination);
+  }
+  play(f) {
+    if (!f.length) return;
+    const buf = this.ctx.createBuffer(1, f.length, OUT_RATE);
+    buf.getChannelData(0).set(f);
+    const s = this.ctx.createBufferSource();
+    s.buffer = buf; s.connect(this.gain);
+    const start = Math.max(this.ctx.currentTime + 0.05, this.t);
+    s.start(start);
+    this.t = start + buf.duration;
+    this.srcs.add(s);
+    s.onended = () => this.srcs.delete(s);
+  }
+  flush() { for (const s of this.srcs) { try { s.stop(); } catch { /* ignore */ } } this.srcs.clear(); this.t = 0; }
+  get playing() { return this.ctx.currentTime < this.t; }
+}
+
+function liveAuthPref() { try { return localStorage.getItem(AUTH_KEY) === 'token' ? 'token' : 'key'; } catch { return 'key'; } }
+function setLiveAuthPref(v) { try { localStorage.setItem(AUTH_KEY, v); } catch { /* ignore */ } }
+
+/** מפתח זמני לחיבור אחד (הדרך ש-Google ממליצה עליה לדפדפן). נבנה עם המפתח הקבוע, בכותרת. */
+export async function createLiveToken(key, setup, { fetchImpl = fetch, withSetup = true } = {}) {
+  // בלי זמני תפוגה: ברירות המחדל של Google (30 דקות, ודקה לפתיחת החיבור) לא תלויות בשעון של הטלפון
+  const body = { uses: 1 };
+  if (withSetup) body.bidiGenerateContentSetup = setup.setup;
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 10000);
+  let res, raw = '';
+  try {
+    res = await fetchImpl(`${GEMINI_BASE}/auth_tokens`, {
+      method: 'POST', signal: ctrl.signal, referrerPolicy: 'no-referrer',
+      headers: { 'x-goog-api-key': key, 'Content-Type': 'application/json' }, body: JSON.stringify(body)
+    });
+    raw = await res.text().catch(() => '');
+  } catch (e) {
+    throw Object.assign(new Error('token: network'), { kind: ctrl.signal.aborted ? 'timeout' : 'other', detail: 'auth_tokens: ' + (e && e.message || 'network') });
+  } finally { clearTimeout(timer); }
+  if (!res.ok) {
+    let msg = '';
+    try { msg = JSON.parse(raw).error.message || ''; } catch { msg = raw.slice(0, 200); }
+    const badKey = /api.?key|API_KEY_INVALID|credential|unauthenticated/i.test(msg);
+    const kind = res.status === 401 || res.status === 403 || (res.status === 400 && badKey) ? 'auth' : res.status === 429 ? 'quota' : res.status === 400 ? 'config' : 'other';
+    throw Object.assign(new Error('token ' + res.status), { kind, status: res.status, detail: `auth_tokens ${res.status}: ${msg}`.slice(0, 240) });
+  }
+  let name = '';
+  try { name = JSON.parse(raw).name || ''; } catch { /* ignore */ }
+  if (!name) throw Object.assign(new Error('token: empty'), { kind: 'other', detail: 'auth_tokens: no name' });
+  return name;
+}
+
+/**
+ * חיבור אחד של תרגום חי לשפת יעד אחת.
+ * on: { status(kind, text), row(row, rows), level(0..1), error(kind, detail), end(reason) }
+ */
+export class LiveSession {
+  constructor({ key, target, on = {}, WebSocketImpl, fetchImpl } = {}) {
+    this.key = key; this.target = target; this.on = on;
+    this.WS = WebSocketImpl || globalThis.WebSocket;
+    this.fetchImpl = fetchImpl || ((...a) => fetch(...a));
+    this.rows = new TranscriptRows();
+    this.ws = null; this.ctx = null; this.stream = null; this.node = null; this.player = null;
+    this.ready = false; this.stopped = false; this.draining = false; this.audioClosed = false;
+    this.diag = { model: '', auth: '', attempts: [], lastClose: '', capture: '' };
+    this.startedAt = 0; this.lastActivity = 0; this.sentSeconds = 0; this.goAway = null;
+  }
+  emit(name, ...a) { try { this.on[name] && this.on[name](...a); } catch (e) { console.warn('live ui', e); } }
+
+  /** חייב להיקרא מתוך לחיצה (בלי await לפני), כדי שהדפדפן יאפשר השמעה. */
+  async start() {
+    if (!this.key) { this.fail('nokey'); return; }
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) { this.fail('offline'); return; }
+    const AC = globalThis.AudioContext || globalThis.webkitAudioContext;
+    if (!AC || !this.WS || !(navigator.mediaDevices && navigator.mediaDevices.getUserMedia)) { this.fail('audio'); return; }
+    try { this.ctx = new AC({ latencyHint: 'interactive' }); } catch { this.fail('audio'); return; }
+    try { this.ctx.resume && this.ctx.resume(); } catch { /* ignore */ }
+    this.player = new Player(this.ctx);
+    this.emit('status', 'mic', 'מבקש גישה למיקרופון…');
+    try {
+      this.stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+    } catch (e) { this.fail('mic', e && e.name); return; }
+    if (this.stopped) { this.cleanup(); return; }
+    try { await this.startCapture(); } catch (e) { this.fail('audio', e && e.message); return; }
+    if (this.stopped) { this.cleanup(); return; }
+    this.emit('status', 'connecting', 'מתחבר ל-Gemini…');
+    try { await this.connect(); } catch (e) { if (!this.stopped) this.fail(e.kind || 'other', e.detail || e.message); return; }
+    if (this.stopped) { this.cleanup(); return; }
+    this.startedAt = this.lastActivity = Date.now();
+    this.emit('status', 'live', 'דבר עכשיו');
+  }
+
+  async startCapture() {
+    const src = this.ctx.createMediaStreamSource(this.stream);
+    const down = makeDownsampler(this.ctx.sampleRate);
+    const mute = this.ctx.createGain(); mute.gain.value = 0; mute.connect(this.ctx.destination);
+    const onChunk = f => {
+      if (this.stopped) return;
+      this.emit('level', Math.min(1, rms(f) * 6));
+      const d = down(f);
+      if (!this.ready || !d.length || !this.ws || this.ws.readyState !== 1) return;
+      this.sentSeconds += d.length / IN_RATE;
+      try { this.ws.send(JSON.stringify({ realtimeInput: { audio: { data: floatToPcm16Base64(d), mimeType: `audio/pcm;rate=${IN_RATE}` } } })); } catch { /* ignore */ }
+    };
+    if (this.ctx.audioWorklet && globalThis.AudioWorkletNode) {
+      const url = URL.createObjectURL(new Blob([CAPTURE_WORKLET], { type: 'application/javascript' }));
+      try { await this.ctx.audioWorklet.addModule(url); } finally { URL.revokeObjectURL(url); }
+      this.node = new AudioWorkletNode(this.ctx, 'tvt-live-capture');
+      this.node.port.onmessage = e => onChunk(e.data);
+      this.diag.capture = 'worklet';
+    } else {
+      // דפדפן ישן בלי AudioWorklet
+      this.node = this.ctx.createScriptProcessor(4096, 1, 1);
+      this.node.onaudioprocess = e => onChunk(e.inputBuffer.getChannelData(0).slice(0));
+      this.diag.capture = 'script';
+    }
+    src.connect(this.node);
+    this.node.connect(mute);
+    this.src = src;
+  }
+
+  async connect() {
+    const models = LIVE_MODELS.slice();
+    let mi = 0, auth = liveAuthPref(), switchedAuth = false, lastErr = null;
+    for (let guard = 0; guard < 6; guard++) {
+      if (this.stopped) throw Object.assign(new Error('stopped'), { kind: 'other' });
+      try {
+        await this.attempt(models[mi], auth);
+        setLiveAuthPref(auth);
+        this.diag.model = models[mi]; this.diag.auth = auth;
+        return;
+      } catch (e) {
+        lastErr = e;
+        this.diag.attempts.push(`${models[mi]} · ${auth === 'key' ? 'מפתח' : 'מפתח זמני'}: ${e.kind}${e.detail ? ' · ' + e.detail : ''}`.slice(0, 300));
+        if (e.kind === 'quota' || e.kind === 'region') break;
+        if (e.kind === 'model' && mi + 1 < models.length) { mi++; continue; }
+        if (!switchedAuth && ['auth', 'other', 'timeout', 'config'].includes(e.kind)) { switchedAuth = true; auth = auth === 'key' ? 'token' : 'key'; continue; }
+        break;
+      }
+    }
+    throw lastErr || Object.assign(new Error('live: failed'), { kind: 'other' });
+  }
+
+  async attempt(model, auth) {
+    const setup = buildSetup(model, this.target);
+    let url;
+    if (auth === 'token') {
+      let token;
+      try { token = await createLiveToken(this.key, setup, { fetchImpl: this.fetchImpl }); }
+      catch (e) {
+        if (e.kind !== 'config') throw e;
+        token = await createLiveToken(this.key, setup, { fetchImpl: this.fetchImpl, withSetup: false });
+      }
+      url = `${WS_BASE}BidiGenerateContentConstrained?access_token=${encodeURIComponent(token)}`;
+    } else {
+      url = `${WS_BASE}BidiGenerateContent?key=${encodeURIComponent(this.key)}`;
+    }
+    if (this.stopped) throw Object.assign(new Error('stopped'), { kind: 'other' });
+    await new Promise((resolve, reject) => {
+      let settled = false, live = false; // live: ההגדרה התקבלה והחיבור הזה פעיל
+      const ws = new this.WS(url);
+      ws.binaryType = 'arraybuffer';
+      this.ws = ws;
+      const timer = setTimeout(() => { if (!settled) { settled = true; try { ws.close(); } catch { /* ignore */ } reject(Object.assign(new Error('timeout'), { kind: 'timeout' })); } }, SETUP_TIMEOUT_MS);
+      ws.onopen = () => { try { ws.send(JSON.stringify(setup)); } catch { /* ignore */ } };
+      ws.onmessage = ev => {
+        let d;
+        try { d = JSON.parse(typeof ev.data === 'string' ? ev.data : new TextDecoder().decode(ev.data)); } catch { return; }
+        const m = parseServerMessage(d);
+        if (m.setupComplete && !settled) { settled = true; live = true; clearTimeout(timer); this.ready = true; resolve(); }
+        if (live && this.ws === ws) { this.handle(m); if (this.draining) this.drainTick(m); }
+      };
+      ws.onerror = () => { /* הפרטים מגיעים ב-onclose */ };
+      ws.onclose = ev => {
+        const detail = `${ev.code}${ev.reason ? ' ' + ev.reason : ''}`.slice(0, 240);
+        if (this.ws === ws) this.diag.lastClose = detail;
+        if (!settled) { settled = true; clearTimeout(timer); reject(Object.assign(new Error('closed'), { kind: classifyClose(ev.code, ev.reason), detail })); return; }
+        if (live && this.ws === ws && this.draining) { this.finishDrain(); return; }
+        if (live && this.ws === ws && !this.stopped) this.closedMidway(ev, detail);
+      };
+    });
+  }
+
+  handle(m) {
+    if (m.goAway) this.goAway = m.goAway;
+    if (m.interrupted) this.player && this.player.flush();
+    for (const b of m.audio) { try { this.player.play(pcm16Base64ToFloat(b)); } catch { /* ignore */ } }
+    let row = null;
+    if (m.inText) { row = this.rows.addInput(m.inText); this.lastActivity = Date.now(); }
+    if (m.outText) { row = this.rows.addOutput(m.outText); this.lastActivity = Date.now(); }
+    if (row) this.emit('row', row, this.rows.rows);
+    if (m.turnComplete || m.outDone) this.rows.endTurn();
+  }
+
+  closedMidway(ev, detail) {
+    const kind = classifyClose(ev.code, ev.reason);
+    const msg = this.goAway ? 'Google סגרה את החיבור בסוף הזמן המותר לשיחה אחת. לחץ שוב כדי להמשיך.'
+      : kind === 'quota' ? LIVE_ERRORS.quota
+      : ev.code === 1000 ? 'החיבור נסגר. לחץ שוב כדי להמשיך.'
+      : 'החיבור לתרגום החי נותק. לחץ שוב כדי להמשיך.';
+    this.stop();
+    this.emit('end', msg, detail);
+  }
+
+  fail(kind, detail) {
+    if (this.stopped) return; // המשתמש כבר עצר: בלי הודעת שגיאה
+    this.stop();
+    this.emit('error', kind, detail || '');
+  }
+
+  /**
+   * עצירה. המיקרופון נסגר מיד. עם drain: החיבור נשאר פתוח עד 4 שניות כדי לקבל את סוף התרגום
+   * של מה שכבר נאמר (כמו בדוגמה הרשמית של Google), ואז נסגר. תרגום שכבר הגיע ממשיך להישמע עד הסוף.
+   */
+  stop({ drain = false } = {}) {
+    if (this.stopped) return;
+    this.stopped = true;
+    this.releaseMic();
+    const ws = this.ws;
+    if (drain && this.ready && ws && ws.readyState === 1) {
+      this.ready = false; this.draining = true; this.drainSeen = false; this.drainLast = Date.now();
+      try { ws.send(JSON.stringify({ realtimeInput: { audioStreamEnd: true } })); } catch { /* ignore */ }
+      this.drainTimer = setInterval(() => {
+        const idle = Date.now() - this.drainLast;
+        if (idle > 1500 || Date.now() - this.drainStart > 4000) this.finishDrain();
+      }, 100);
+      this.drainStart = Date.now();
+      return;
+    }
+    this.ready = false;
+    try { ws && ws.readyState <= 1 && ws.close(1000); } catch { /* ignore */ }
+    this.ws = null;
+    this.closeAudio();
+  }
+
+  drainTick(m) {
+    if (m.inText || m.outText || m.audio.length) this.drainLast = Date.now();
+    if (m.turnComplete || m.outDone) { this.drainSeen = true; this.drainLast = Date.now() - 800; } // סוף תור: עוד רגע קצר וסוגרים
+  }
+
+  finishDrain() {
+    if (!this.draining) return;
+    this.draining = false;
+    clearInterval(this.drainTimer);
+    const ws = this.ws;
+    this.ws = null;
+    try { ws && ws.readyState <= 1 && ws.close(1000); } catch { /* ignore */ }
+    this.closeAudio();
+    this.emit('drained');
+  }
+
+  releaseMic() {
+    try { this.src && this.src.disconnect(); } catch { /* ignore */ }
+    try { this.node && this.node.disconnect(); } catch { /* ignore */ }
+    if (this.node && this.node.port) this.node.port.onmessage = null;
+    if (this.node && 'onaudioprocess' in this.node) this.node.onaudioprocess = null;
+    if (this.stream) this.stream.getTracks().forEach(t => { try { t.stop(); } catch { /* ignore */ } });
+    this.stream = null; this.node = null; this.src = null;
+  }
+
+  closeAudio() {
+    if (this.audioClosed) return;
+    this.audioClosed = true;
+    const ctx = this.ctx, player = this.player;
+    if (!ctx) return;
+    // נותנים לתרגום שכבר הגיע להסתיים, ואז סוגרים
+    const wait = player && player.playing ? Math.min(15000, (player.t - ctx.currentTime) * 1000 + 300) : 0;
+    setTimeout(() => { try { ctx.close(); } catch { /* ignore */ } }, wait);
+  }
+
+  cleanup() { this.releaseMic(); this.closeAudio(); }
+
+  get speaking() { return !!(this.player && !this.stopped && this.player.playing); }
+}

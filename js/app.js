@@ -9,6 +9,7 @@ import { prepareImage, readAndTranslate, availableModels, VISION_CANDIDATES } fr
 import { numberMismatch } from './numcheck.js';
 import { getGeminiKey, setGeminiKey, looksLikeGeminiKey, normalizeGeminiKey, geminiAssistOn, setGeminiAssist, geminiReady, geminiReview, testGeminiKey, PRON_LANGS } from './gemini.js';
 import { getRates, normalizeCurrency, toILS, formatILS, rateInfo } from './currency.js';
+import { initLive, liveIsOpen, closeLive } from './live-ui.js';
 const panelBStringsAll = () => PANEL_B_UI;
 
 const $ = id => document.getElementById(id);
@@ -1486,7 +1487,7 @@ function applyFaceToFace() {
 
 let bigTextCurrentLang = 'en';
 // כפתור "חזור" של אנדרואיד סוגר חלון פתוח (תצוגה גדולה / מצב האזנה) במקום לצאת מהאפליקציה
-const overlayPushed = { big: false, listen: false, cam: false, write: false };
+const overlayPushed = { big: false, listen: false, cam: false, write: false, live: false };
 let ignorePops = 0;
 function pushOverlay(name) {
   if (overlayPushed[name]) return;
@@ -1535,6 +1536,7 @@ window.addEventListener('popstate', () => {
   else if (cm.open) closeCam(true);
   else if (lm.open) closeListen(true);
   else if (wm.open) closeWrite(true);
+  else if (liveIsOpen()) closeLive(true);
 });
 document.addEventListener('keydown', e => {
   if (e.key !== 'Escape') return;
@@ -1542,6 +1544,7 @@ document.addEventListener('keydown', e => {
   else if (cm.open) closeCam();
   else if (lm.open) closeListen();
   else if (wm.open) closeWrite();
+  else if (liveIsOpen()) closeLive();
 });
 
 /* ---------- מלון ---------- */
@@ -2053,6 +2056,17 @@ function listenTranslationText(withOriginal) {
 }
 
 lEl.open.addEventListener('click', openListen);
+
+// ⚡ תרגום קולי חי (ניסיוני, js/live-ui.js): לפני שמתחילים, עוצרים כל שימוש אחר במיקרופון ובהקראה
+initLive({
+  beforeOpen: () => { stopRecognition(); stopAutoTalk(); stopSpeaking(); },
+  pushOverlay: () => pushOverlay('live'),
+  popOverlay: fromPopState => popOverlay('live', fromPopState),
+  placeBanner: () => placeBanner(),
+  keepScreenOn: () => keepScreenOn(),
+  unlockAudio: () => unlockAudio(),
+  openSettings: () => { refreshSettingsInfo(); el.settings.showModal(); placeBanner(); try { $('optGeminiKey').focus(); } catch { /* ignore */ } }
+});
 lEl.setupToggle.addEventListener('click', () => { lm.setupOpen = true; setListenUi(); });
 lEl.retry.addEventListener('click', () => { if (!lm.running) transcribeLast(lm.session); });
 lEl.keyBtn.addEventListener('click', () => { refreshSettingsInfo(); el.settings.showModal(); placeBanner(); try { $('optGroqKey').focus(); } catch { /* ignore */ } });
